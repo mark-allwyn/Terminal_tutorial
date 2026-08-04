@@ -13,6 +13,7 @@ Python 3.14 (3.14.5 local). Standard library first: `tomllib` for content, `sqli
 `uv` 0.11.29 for packaging, dependency resolution, and task running. Not pip, not poetry, not pixi.
 `pytest` as the test runner.
 `pexpect` for PTY integration tests only.
+`pyte` for interpreting a captured terminal byte stream in tests. This is what lets the reserved status line be asserted rather than eyeballed: feed pyte the app's own escapes then the forwarded child output, and check row 1.
 `rich` for terminal rendering. Deliberately not Textual (see Decisions).
 `ruff` for lint and format, `mypy --strict` for typing. Config lives in `pyproject.toml`.
 Targets macOS and zsh exclusively.
@@ -103,7 +104,13 @@ Newest first. Binding on /triage and /build.
 
 2026-08-04 - Shell configuration is a manual one-off prerequisite, never an app feature - safely editing someone's `.zshrc` is genuinely hard, and it only needs doing once.
 
-2026-08-04 - No `RPROMPT` injection - Powerlevel10k owns and regenerates `RPROMPT`, so the reserved status line is the only mechanism for showing the task.
+2026-08-04 - The byte proxy must drain the PTY continuously, not only when it wants to read - verified by spike: p10k emits a great deal per prompt, and once the PTY buffer fills the shell blocks on write and stops making progress entirely. An app that reads only on demand deadlocks the shell.
+
+2026-08-04 - Never synchronise on terminal output, in the app or in tests - verified by spike: matching on a prompt string fails because p10k rewrites the prompt. Synchronise on hook reports arriving over the side channel. A test that waits for a prompt is a flaky test.
+
+2026-08-04 - Neither `PROMPT` nor `RPROMPT` can carry the task; the reserved status line is the only mechanism - Powerlevel10k owns and regenerates both, so anything set in an rc file is overwritten on the first redraw. Originally recorded for `RPROMPT` only; the spike showed `PROMPT` behaves identically.
+
+2026-08-04 - The reserved status line works: `DECSTBM` protects row 1 against forwarded child output - verified by spike with `pyte`, 40 lines of shell output scrolled beneath an intact status line. Hooks installed with `add-zsh-hook` after sourcing the real config survive oh-my-zsh and p10k, and reported command text plus exit codes correctly.
 
 2026-08-04 - Recipes are declarative and seeded, with mtimes as offsets from build time - non-deterministic trees make output comparison intermittently fail, which is indistinguishable from the learner being wrong.
 
