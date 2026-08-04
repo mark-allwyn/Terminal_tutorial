@@ -19,12 +19,14 @@ import pytest
 from terminal_teacher.curriculum.models import Recipe, RecipeDirectory, RecipeFile
 from terminal_teacher.sandbox import (
     SandboxEscapeError,
+    SandboxRootError,
     build_sandbox,
     copy_sandbox,
     sandbox_root,
     sweep_orphan_sandboxes,
     teardown_sandbox,
 )
+from terminal_teacher.sandbox import builder as builder_module
 
 
 def test_build_sandbox_returns_fresh_directory_under_dedicated_root() -> None:
@@ -69,8 +71,22 @@ def test_build_sandbox_rejects_file_path_that_escapes_the_root() -> None:
         files=(RecipeFile(path="../../escape.txt", content="gotcha"),),
     )
 
-    with pytest.raises(SandboxEscapeError):
+    with pytest.raises(SandboxEscapeError) as excinfo:
         build_sandbox(recipe)
+
+    assert "../../escape.txt" in excinfo.value.declared
+
+
+def test_build_sandbox_rejects_directory_path_that_escapes_the_root() -> None:
+    recipe = Recipe(
+        name="escaping-tree",
+        directories=(RecipeDirectory(path="../../escape-dir"),),
+    )
+
+    with pytest.raises(SandboxEscapeError) as excinfo:
+        build_sandbox(recipe)
+
+    assert "../../escape-dir" in excinfo.value.declared
 
 
 def test_copy_sandbox_produces_independent_pristine_duplicate() -> None:
@@ -90,6 +106,27 @@ def test_copy_sandbox_produces_independent_pristine_duplicate() -> None:
 
     assert (pristine / "notes.txt").read_text() == "original"
     assert not (pristine / "extra.txt").exists()
+
+
+def test_copy_sandbox_preserves_a_symlink_as_a_link_rather_than_following_it(
+    tmp_path: Path,
+) -> None:
+    external = tmp_path / "external"
+    external.mkdir()
+    (external / "keep.txt").write_text("original target")
+
+    recipe = Recipe(name="empty-tree")
+    original = build_sandbox(recipe)
+    (original / "link-to-external").symlink_to(external, target_is_directory=True)
+
+    pristine = copy_sandbox(original)
+
+    copied_link = pristine / "link-to-external"
+    assert copied_link.is_symlink()
+    assert os.readlink(copied_link) == str(external)
+
+    teardown_sandbox(original)
+    teardown_sandbox(pristine)
 
 
 def test_teardown_sandbox_removes_tree_even_when_caller_raises() -> None:
@@ -207,6 +244,24 @@ def test_sandbox_root_and_teardown_use_only_absolute_paths_with_tmpdir_empty(
     _assert_root_and_deletes_stay_absolute(monkeypatch, "")
 
 
+def test_teardown_sandbox_raises_named_error_when_root_is_not_resolved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(builder_module, "sandbox_root", lambda: Path("relative-root"))
+
+    with pytest.raises(SandboxRootError):
+        teardown_sandbox(Path("relative-root/some-sandbox"))
+
+
+def test_sweep_orphan_sandboxes_raises_named_error_when_root_is_not_resolved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(builder_module, "sandbox_root", lambda: Path("relative-root"))
+
+    with pytest.raises(SandboxRootError):
+        sweep_orphan_sandboxes()
+
+
 def test_sweep_orphan_sandboxes_does_not_follow_symlink_pointing_outside_root(
     tmp_path: Path,
 ) -> None:
@@ -226,6 +281,38 @@ def test_sweep_orphan_sandboxes_does_not_follow_symlink_pointing_outside_root(
     sweep_orphan_sandboxes(now=lambda: 1_000_000.0 + day)
 
     assert not orphan.exists()
+    assert marker.exists()
+    assert marker.read_text() == "do not delete me"
+
+
+def test_sweep_orphan_sandboxes_removes_stale_symlink_direct_child_of_root(
+    tmp_path: Path,
+) -> None:
+    """A symlink can itself be a direct child of the root (e.g. a leftover
+    from an older version, or a hand-placed one), not just an entry inside
+    a sandbox directory. The sweep must judge it by its own mtime and
+    remove it as a link, never by resolving through it.
+    """
+    external = tmp_path / "external"
+    external.mkdir()
+    marker = external / "keep.txt"
+    marker.write_text("do not delete me")
+
+    root = sandbox_root()
+    root.mkdir(parents=True, exist_ok=True)
+    orphan_link = root / "orphan-link"
+    if orphan_link.is_symlink():
+        orphan_link.unlink()
+    orphan_link.symlink_to(external, target_is_directory=True)
+
+    day = 24 * 60 * 60
+    stale_mtime = 1_000_000.0 - 10
+    os.utime(orphan_link, (stale_mtime, stale_mtime), follow_symlinks=False)
+
+    sweep_orphan_sandboxes(now=lambda: 1_000_000.0 + day)
+
+    assert not orphan_link.is_symlink()
+    assert not orphan_link.exists()
     assert marker.exists()
     assert marker.read_text() == "do not delete me"
 

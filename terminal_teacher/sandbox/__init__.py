@@ -11,11 +11,12 @@ from terminal_teacher.sandbox.builder import (
     sweep_orphan_sandboxes,
     teardown_sandbox,
 )
-from terminal_teacher.sandbox.errors import SandboxError, SandboxEscapeError
+from terminal_teacher.sandbox.errors import SandboxError, SandboxEscapeError, SandboxRootError
 
 __all__ = [
     "SandboxEscapeError",
     "SandboxError",
+    "SandboxRootError",
     "build_sandbox",
     "copy_sandbox",
     "sandbox_root",

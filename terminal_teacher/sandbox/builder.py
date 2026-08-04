@@ -17,7 +17,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from terminal_teacher.curriculum.models import Recipe, RecipeFile
-from terminal_teacher.sandbox.errors import SandboxEscapeError
+from terminal_teacher.sandbox.errors import SandboxEscapeError, SandboxRootError
 
 #: Name of the single dedicated root all sandboxes live under, inside the
 #: system temp directory. Kept separate from other temp files so a startup
@@ -41,17 +41,36 @@ def sandbox_root() -> Path:
     return (Path(tempfile.gettempdir()) / SANDBOX_ROOT_NAME).resolve()
 
 
-def _assert_contained(root: Path, target: Path) -> Path:
-    """Resolve `target` and assert it is `root` itself or inside it.
+def _require_resolved_root(root: Path) -> None:
+    """Raise `SandboxRootError` unless `root` is absolute and fully resolved.
 
-    Called before every file and directory is created, copied, or deleted,
+    Guards every cleanup entry point, in front of every `shutil.rmtree`
+    call. Deliberately a `raise` rather than an `assert`: `assert`
+    statements are stripped when Python runs with `-O` or
+    `PYTHONOPTIMIZE` set, which would silently disable this guard.
+    """
+    if not (root.is_absolute() and root == root.resolve()):
+        raise SandboxRootError(root)
+
+
+def _assert_contained(root: Path, target: Path) -> Path:
+    """Resolve `target` for containment and assert it is inside `root`.
+
+    Called before every file and directory is created, copied, or removed,
     so a path that escapes the sandbox root - whether from a malformed
     recipe or a symlink - raises `SandboxEscapeError` instead of touching
     anything outside the root.
+
+    A symlink's own location is what gets checked, not where it points: a
+    link placed inside the root may legitimately target somewhere else,
+    and it is still ours to remove. For a symlink, only the parent chain
+    is resolved, so an ancestor symlink (e.g. `/tmp` -> `/private/tmp` on
+    macOS) still collapses correctly while the leaf's own link-ness is
+    preserved for the caller to act on.
     """
-    resolved = target.resolve()
+    resolved = target.parent.resolve() / target.name if target.is_symlink() else target.resolve()
     if resolved != root and not resolved.is_relative_to(root):
-        raise SandboxEscapeError(root, resolved)
+        raise SandboxEscapeError(root, resolved, str(target))
     return resolved
 
 
@@ -126,14 +145,19 @@ def teardown_sandbox(path: Path) -> None:
     A no-op if the tree has already been removed, so this is safe to call
     from a `finally` block regardless of what happened during use. `path`
     is still resolved and asserted inside the sandbox root before removal.
+
+    Whether `path` itself is a symlink is decided from the raw, unresolved
+    argument, not from the result of `_assert_contained`: resolving a
+    symlink dereferences it, so checking `is_symlink()` on the resolved
+    result can never be true, and that branch would never run.
     """
     root = sandbox_root()
-    assert root.is_absolute() and root == root.resolve(), (
-        f"sandbox root must be absolute and resolved before cleanup: {root}"
-    )
-    target = _assert_contained(root, Path(path))
-    if target.is_symlink():
-        target.unlink()
+    _require_resolved_root(root)
+    raw = Path(path)
+    is_link = raw.is_symlink()
+    target = _assert_contained(root, raw)
+    if is_link:
+        raw.unlink()
     elif target.exists():
         shutil.rmtree(target)
 
@@ -147,12 +171,14 @@ def sweep_orphan_sandboxes(
 
     A no-op if the root does not exist: the root is only ever created by
     `build_sandbox`, so a startup sweep never creates the very root it is
-    meant to clean.
+    meant to clean. Age is read with `follow_symlinks=False`, so a stale
+    symlink left directly under the root is judged by its own mtime, not
+    by whatever it happens to point at. Removal is delegated to
+    `teardown_sandbox`, so the root has exactly one symlink-safe removal
+    path instead of two that could drift apart.
     """
     root = sandbox_root()
-    assert root.is_absolute() and root == root.resolve(), (
-        f"sandbox root must be absolute and resolved before cleanup: {root}"
-    )
+    _require_resolved_root(root)
     if not root.exists():
         return
 
@@ -160,7 +186,4 @@ def sweep_orphan_sandboxes(
     for entry in root.iterdir():
         if entry.stat(follow_symlinks=False).st_mtime >= cutoff:
             continue
-        if entry.is_symlink():
-            entry.unlink()
-        else:
-            shutil.rmtree(entry)
+        teardown_sandbox(entry)
