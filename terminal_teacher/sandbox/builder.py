@@ -53,18 +53,34 @@ def _require_resolved_root(root: Path) -> None:
         raise SandboxRootError(root)
 
 
-def _assert_contained(root: Path, target: Path) -> Path:
+def _assert_contained_for_write(root: Path, target: Path) -> Path:
+    """Fully resolve `target`, symlinks included, and assert it is inside `root`.
+
+    Used wherever a path is about to be written to or read from: creating a
+    directory, writing a file, or copying a tree as the *source*. These
+    operations follow a symlink at the leaf (`open()`, `shutil.copytree`
+    reading through it, and so on), so containment has to be judged by
+    where the symlink actually points, not by where the link itself sits.
+    A path that escapes the sandbox root - whether from a malformed recipe
+    or a symlink - raises `SandboxEscapeError` instead of writing to or
+    reading from anything outside the root.
+    """
+    resolved = target.resolve()
+    if resolved != root and not resolved.is_relative_to(root):
+        raise SandboxEscapeError(root, resolved, str(target))
+    return resolved
+
+
+def _assert_contained_for_removal(root: Path, target: Path) -> Path:
     """Resolve `target` for containment and assert it is inside `root`.
 
-    Called before every file and directory is created, copied, or removed,
-    so a path that escapes the sandbox root - whether from a malformed
-    recipe or a symlink - raises `SandboxEscapeError` instead of touching
-    anything outside the root.
-
-    A symlink's own location is what gets checked, not where it points: a
-    link placed inside the root may legitimately target somewhere else,
-    and it is still ours to remove. For a symlink, only the parent chain
-    is resolved, so an ancestor symlink (e.g. `/tmp` -> `/private/tmp` on
+    Used wherever a path is about to be removed: `teardown_sandbox` and,
+    through it, `sweep_orphan_sandboxes`. A symlink's own location is what
+    gets checked here, not where it points: a link placed inside the root
+    may legitimately target somewhere else, and it is still ours to
+    remove, so removal must not be blocked by - or follow - wherever the
+    link happens to point. For a symlink, only the parent chain is
+    resolved, so an ancestor symlink (e.g. `/tmp` -> `/private/tmp` on
     macOS) still collapses correctly while the leaf's own link-ness is
     preserved for the caller to act on.
     """
@@ -111,11 +127,11 @@ def build_sandbox(recipe: Recipe, *, now: Callable[[], float] = time.time) -> Pa
     build_time = now()
 
     for directory in recipe.directories:
-        target_dir = _assert_contained(root, sandbox_dir / directory.path)
+        target_dir = _assert_contained_for_write(root, sandbox_dir / directory.path)
         target_dir.mkdir(parents=True, exist_ok=True)
 
     for file in recipe.files:
-        target = _assert_contained(root, sandbox_dir / file.path)
+        target = _assert_contained_for_write(root, sandbox_dir / file.path)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(_file_bytes(file))
         mtime = build_time + file.mtime_offset
@@ -133,7 +149,7 @@ def copy_sandbox(path: Path) -> Path:
     outside the sandbox it duplicates.
     """
     root = sandbox_root()
-    source = _assert_contained(root, Path(path))
+    source = _assert_contained_for_write(root, Path(path))
     destination = Path(tempfile.mkdtemp(prefix="pristine-", dir=root))
     shutil.copytree(source, destination, symlinks=True, dirs_exist_ok=True)
     return destination
@@ -147,15 +163,16 @@ def teardown_sandbox(path: Path) -> None:
     is still resolved and asserted inside the sandbox root before removal.
 
     Whether `path` itself is a symlink is decided from the raw, unresolved
-    argument, not from the result of `_assert_contained`: resolving a
-    symlink dereferences it, so checking `is_symlink()` on the resolved
-    result can never be true, and that branch would never run.
+    argument, not from the result of `_assert_contained_for_removal`:
+    fully resolving a symlink dereferences it, so checking `is_symlink()`
+    on a fully-resolved result can never be true, and that branch would
+    never run.
     """
     root = sandbox_root()
     _require_resolved_root(root)
     raw = Path(path)
     is_link = raw.is_symlink()
-    target = _assert_contained(root, raw)
+    target = _assert_contained_for_removal(root, raw)
     if is_link:
         raw.unlink()
     elif target.exists():

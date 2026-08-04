@@ -89,6 +89,34 @@ def test_build_sandbox_rejects_directory_path_that_escapes_the_root() -> None:
     assert "../../escape-dir" in excinfo.value.declared
 
 
+def test_assert_contained_for_write_rejects_symlink_leaf_pointing_outside_root(
+    tmp_path: Path,
+) -> None:
+    """Exercises the private `_assert_contained_for_write` helper directly.
+
+    No public caller can reach this today: `build_sandbox` always starts
+    from a fresh `mkdtemp`, and a `Recipe` has no way to declare a
+    symlink, so a write can never actually land on a pre-existing symlink
+    leaf through the public API. This is defence-in-depth for a path
+    nothing currently reaches, which is why the helper is tested directly
+    instead of through `build_sandbox`.
+    """
+    victim = tmp_path / "victim.txt"
+    victim.write_text("original")
+
+    root = sandbox_root()
+    sandbox_dir = Path(tempfile.mkdtemp(prefix="sandbox-", dir=root))
+    planted = sandbox_dir / "planted"
+    planted.symlink_to(victim)
+
+    with pytest.raises(SandboxEscapeError):
+        builder_module._assert_contained_for_write(root, planted)
+
+    assert victim.read_text() == "original"
+
+    teardown_sandbox(sandbox_dir)
+
+
 def test_copy_sandbox_produces_independent_pristine_duplicate() -> None:
     recipe = Recipe(
         name="one-file",
@@ -129,6 +157,29 @@ def test_copy_sandbox_preserves_a_symlink_as_a_link_rather_than_following_it(
     teardown_sandbox(pristine)
 
 
+def test_copy_sandbox_rejects_symlink_source_pointing_outside_root(tmp_path: Path) -> None:
+    external = tmp_path / "external"
+    external.mkdir()
+    (external / "secret.txt").write_text("outside content")
+
+    root = sandbox_root()
+    root.mkdir(parents=True, exist_ok=True)
+    escaping_source = root / "escaping-source-link"
+    if escaping_source.is_symlink():
+        escaping_source.unlink()
+    escaping_source.symlink_to(external, target_is_directory=True)
+
+    pristines_before = {p.name for p in root.glob("pristine-*")}
+
+    with pytest.raises(SandboxEscapeError):
+        copy_sandbox(escaping_source)
+
+    new_pristines = {p.name for p in root.glob("pristine-*")} - pristines_before
+    assert new_pristines == set()
+
+    escaping_source.unlink()
+
+
 def test_teardown_sandbox_removes_tree_even_when_caller_raises() -> None:
     recipe = Recipe(name="one-file", files=(RecipeFile(path="notes.txt", content="hi"),))
     path = build_sandbox(recipe)
@@ -160,6 +211,20 @@ def test_teardown_sandbox_does_not_follow_symlink_pointing_outside_root(
     teardown_sandbox(path)
 
     assert not path.exists()
+    assert marker.exists()
+    assert marker.read_text() == "do not delete me"
+
+
+def test_teardown_sandbox_refuses_a_path_outside_the_sandbox_root(tmp_path: Path) -> None:
+    external = tmp_path / "external"
+    external.mkdir()
+    marker = external / "keep.txt"
+    marker.write_text("do not delete me")
+
+    with pytest.raises(SandboxEscapeError):
+        teardown_sandbox(external)
+
+    assert external.exists()
     assert marker.exists()
     assert marker.read_text() == "do not delete me"
 
