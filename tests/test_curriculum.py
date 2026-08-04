@@ -153,6 +153,42 @@ def test_load_curriculum_rejects_empty_hints(tmp_path: Path) -> None:
     assert "hints" in error.field
 
 
+def test_load_curriculum_rejects_exercise_missing_id(tmp_path: Path) -> None:
+    lesson_toml = MINIMAL_LESSON.replace('id = "find-basics.1"\n', "")
+    root = _write_curriculum(tmp_path, lesson_toml=lesson_toml)
+
+    with pytest.raises(CurriculumError) as excinfo:
+        load_curriculum(root)
+
+    error = excinfo.value
+    assert error.path == root / "lessons" / "finding-things.toml"
+    assert "id" in error.field
+
+
+def test_load_curriculum_rejects_exercise_missing_task(tmp_path: Path) -> None:
+    lesson_toml = MINIMAL_LESSON.replace('task = "List every file under work/."\n', "")
+    root = _write_curriculum(tmp_path, lesson_toml=lesson_toml)
+
+    with pytest.raises(CurriculumError) as excinfo:
+        load_curriculum(root)
+
+    error = excinfo.value
+    assert error.path == root / "lessons" / "finding-things.toml"
+    assert "task" in error.field
+
+
+def test_load_curriculum_rejects_unknown_normalize_rule(tmp_path: Path) -> None:
+    lesson_toml = MINIMAL_LESSON.replace('normalize = ["sort_lines"]', 'normalize = ["sort_line"]')
+    root = _write_curriculum(tmp_path, lesson_toml=lesson_toml)
+
+    with pytest.raises(CurriculumError) as excinfo:
+        load_curriculum(root)
+
+    error = excinfo.value
+    assert error.path == root / "lessons" / "finding-things.toml"
+    assert "normalize" in error.field
+
+
 def test_load_curriculum_rejects_recipe_reference_that_does_not_resolve(
     tmp_path: Path,
 ) -> None:
@@ -165,6 +201,56 @@ def test_load_curriculum_rejects_recipe_reference_that_does_not_resolve(
     error = excinfo.value
     assert error.path == root / "lessons" / "finding-things.toml"
     assert "recipe" in error.field
+
+
+def test_load_curriculum_rejects_recipe_missing_name(tmp_path: Path) -> None:
+    recipe_toml = """
+[[directory]]
+path = "work"
+"""
+    root = _write_curriculum(tmp_path, recipe_toml=recipe_toml)
+
+    with pytest.raises(CurriculumError) as excinfo:
+        load_curriculum(root)
+
+    error = excinfo.value
+    assert error.path == root / "recipes" / "empty-tree.toml"
+    assert error.field == "name"
+
+
+def test_load_curriculum_rejects_recipe_directory_missing_path(tmp_path: Path) -> None:
+    recipe_toml = """
+name = "empty-tree"
+
+[[directory]]
+"""
+    root = _write_curriculum(tmp_path, recipe_toml=recipe_toml)
+
+    with pytest.raises(CurriculumError) as excinfo:
+        load_curriculum(root)
+
+    error = excinfo.value
+    assert error.path == root / "recipes" / "empty-tree.toml"
+    assert "path" in error.field
+    assert "directory" in error.field
+
+
+def test_load_curriculum_rejects_recipe_file_missing_path(tmp_path: Path) -> None:
+    recipe_toml = """
+name = "empty-tree"
+
+[[file]]
+content = "no path here"
+"""
+    root = _write_curriculum(tmp_path, recipe_toml=recipe_toml)
+
+    with pytest.raises(CurriculumError) as excinfo:
+        load_curriculum(root)
+
+    error = excinfo.value
+    assert error.path == root / "recipes" / "empty-tree.toml"
+    assert "path" in error.field
+    assert "file" in error.field
 
 
 def test_load_curriculum_rejects_recipe_path_containing_dotdot(tmp_path: Path) -> None:
@@ -184,6 +270,57 @@ content = "gotcha"
     error = excinfo.value
     assert error.path == root / "recipes" / "empty-tree.toml"
     assert "path" in error.field
+
+
+def test_load_curriculum_rejects_lesson_missing_title(tmp_path: Path) -> None:
+    lesson_toml = MINIMAL_LESSON.replace('title = "Finding files by name"\n', "")
+    root = _write_curriculum(tmp_path, lesson_toml=lesson_toml)
+
+    with pytest.raises(CurriculumError) as excinfo:
+        load_curriculum(root)
+
+    error = excinfo.value
+    assert error.path == root / "lessons" / "finding-things.toml"
+    assert error.field == "title"
+
+
+def test_load_curriculum_rejects_lesson_missing_id(tmp_path: Path) -> None:
+    lesson_toml = MINIMAL_LESSON.replace('id = "find-basics"\n', "")
+    root = _write_curriculum(tmp_path, lesson_toml=lesson_toml)
+
+    with pytest.raises(CurriculumError) as excinfo:
+        load_curriculum(root)
+
+    error = excinfo.value
+    assert error.path == root / "lessons" / "finding-things.toml"
+    assert error.field == "id"
+
+
+def test_load_curriculum_rejects_lesson_missing_module(tmp_path: Path) -> None:
+    lesson_toml = MINIMAL_LESSON.replace('module = "finding-things"\n', "")
+    root = _write_curriculum(tmp_path, lesson_toml=lesson_toml)
+
+    with pytest.raises(CurriculumError) as excinfo:
+        load_curriculum(root)
+
+    error = excinfo.value
+    assert error.path == root / "lessons" / "finding-things.toml"
+    assert error.field == "module"
+
+
+def test_load_curriculum_rejects_lesson_missing_concept(tmp_path: Path) -> None:
+    lesson_toml = MINIMAL_LESSON.replace(
+        'concept = """\nfind walks a directory tree and filters entries by predicate.\n"""\n',
+        "",
+    )
+    root = _write_curriculum(tmp_path, lesson_toml=lesson_toml)
+
+    with pytest.raises(CurriculumError) as excinfo:
+        load_curriculum(root)
+
+    error = excinfo.value
+    assert error.path == root / "lessons" / "finding-things.toml"
+    assert error.field == "concept"
 
 
 CURRICULUM_ROOT = Path(__file__).parent.parent / "terminal_teacher" / "curriculum"

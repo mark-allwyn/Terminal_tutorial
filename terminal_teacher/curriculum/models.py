@@ -15,6 +15,10 @@ from dataclasses import dataclass, field
 #: than being silently accepted and never gradable.
 ALLOWED_EXERCISE_TYPES = frozenset({"output_match"})
 
+#: Normalization rules an exercise may declare. Defaults to exact match;
+#: a typo here would otherwise load silently and grade wrong later.
+ALLOWED_NORMALIZE_RULES = frozenset({"sort_lines", "ignore_trailing_whitespace"})
+
 
 @dataclass(frozen=True, slots=True)
 class RecipeDirectory:
