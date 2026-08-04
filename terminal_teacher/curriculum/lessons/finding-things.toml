@@ -1,0 +1,120 @@
+id = "finding-things"
+module = "finding-things"
+title = "Finding files and text without opening Finder"
+requires = ["find", "fd", "rg", "mdfind"]
+concept = """
+Everything in this lesson answers one of two questions: which files match,
+or which lines match.
+`find` and `fd` answer the first question by walking a directory tree and
+filtering entries by name, size, or modification time.
+`rg` answers the second by searching file contents directly, which is what a
+Finder search window cannot do without opening every file.
+`mdfind` answers a variant of the first question using Spotlight's index
+instead of walking the tree, which is fast for the whole disk but depends on
+what has been indexed.
+None of these tools is strictly better than the others; they trade off
+directory-only versus content search, and walking the tree versus trusting
+an index.
+"""
+
+[[exercise]]
+id = "finding-things.find-by-name"
+type = "output_match"
+task = "List every markdown file (.md) anywhere under reports/."
+recipe = "mixed-files"
+solution = "find reports -name '*.md'"
+normalize = ["sort_lines"]
+hints = [
+  "find takes a -name predicate for filename globs.",
+  "Quote the glob so the shell does not expand it before find sees it.",
+]
+should_fail = ["find reports -name '*.txt'"]
+
+[[exercise]]
+id = "finding-things.find-by-size"
+type = "output_match"
+task = "Find every plain file under reports/ larger than 1 kilobyte."
+recipe = "mixed-files"
+solution = "find reports -type f -size +1k"
+normalize = ["sort_lines"]
+hints = [
+  "-size takes a suffix: c for bytes, k for kilobytes, M for megabytes.",
+  "+1k means strictly greater than 1024 bytes, not 1 kilobyte or more.",
+]
+should_fail = ["find reports -type f -size -1k"]
+
+[[exercise]]
+id = "finding-things.find-by-mtime"
+type = "output_match"
+task = "Find every plain file under reports/ modified in the last day."
+recipe = "mixed-files"
+solution = "find reports -type f -mtime -1"
+normalize = ["sort_lines"]
+hints = [
+  "-mtime counts whole 24-hour periods; -1 means less than one day ago.",
+  "The sign matters: -1 is newer than a day, +1 is older than a day.",
+]
+should_fail = ["find reports -type f -mtime +1"]
+
+[[exercise]]
+id = "finding-things.fd-by-name"
+type = "output_match"
+task = "Using fd, list every PNG file anywhere under photos/."
+recipe = "mixed-files"
+solution = "fd --extension png . photos"
+normalize = ["sort_lines"]
+hints = [
+  "fd's --extension flag (-e for short) filters by file extension directly.",
+  "fd searches recursively by default, unlike find it needs no -type flag for this.",
+]
+should_fail = ["fd --extension jpg . photos"]
+
+[[exercise]]
+id = "finding-things.fd-by-mtime"
+type = "output_match"
+task = "Using fd, list every plain file under reports/ changed within the last day."
+recipe = "mixed-files"
+solution = "fd --type f --changed-within 1d . reports"
+normalize = ["sort_lines"]
+hints = [
+  "fd's --changed-within accepts a duration like 1d or 2h.",
+  "--changed-before is the opposite direction; easy to reach for by mistake.",
+]
+should_fail = ["fd --type f --changed-before 1d . reports"]
+
+[[exercise]]
+id = "finding-things.rg-contents"
+type = "output_match"
+task = "Search notes/ for every line containing TODO."
+recipe = "project-notes"
+solution = "rg TODO notes"
+normalize = ["sort_lines"]
+hints = [
+  "rg searches recursively by default, the same as fd.",
+  "Matching is case-sensitive unless you pass -i.",
+]
+should_fail = ["rg -v TODO notes"]
+
+[[exercise]]
+id = "finding-things.rg-with-context"
+type = "output_match"
+task = "Search notes/ for TODO, showing one line of context before and after each match."
+recipe = "project-notes"
+solution = "rg -C 1 TODO notes"
+hints = [
+  "-C N shows N lines of context on both sides of a match.",
+  "-A and -B control after- and before-context independently if you want them asymmetric.",
+]
+should_fail = ["rg TODO notes"]
+
+[[exercise]]
+id = "finding-things.mdfind-by-name"
+type = "output_match"
+task = "Use mdfind to find every PNG file inside photos/ by name, without walking the tree yourself."
+recipe = "mixed-files"
+solution = "mdfind -onlyin photos -name .png"
+hints = [
+  "-onlyin restricts the search to one directory instead of the whole index.",
+  "-name matches filenames the way Spotlight does; no extension flag is needed.",
+]
+should_fail = ["mdfind -onlyin photos -name .jpg"]

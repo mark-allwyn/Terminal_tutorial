@@ -1,0 +1,30 @@
+name = "project-notes"
+
+[[directory]]
+path = "notes"
+
+[[file]]
+path = "notes/todo.md"
+content = """
+# Project TODO
+
+TODO: write the onboarding guide
+Regular tasks are tracked elsewhere.
+TODO: fix the flaky deploy script
+Everything else on the board is up to date.
+"""
+mtime_offset = -3600
+
+[[file]]
+path = "notes/changelog.md"
+content = """
+# Changelog
+
+## v0.3
+Fixed a crash on startup.
+TODO: add retry logic to the sync client
+
+## v0.2
+Initial release.
+"""
+mtime_offset = -7200

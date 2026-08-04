@@ -1,0 +1,52 @@
+name = "mixed-files"
+
+[[directory]]
+path = "reports"
+
+[[directory]]
+path = "reports/archive"
+
+[[directory]]
+path = "photos"
+
+[[file]]
+path = "reports/quarterly.txt"
+seed = "quarterly-report"
+size = 256
+mtime_offset = -3600
+
+[[file]]
+path = "reports/notes.md"
+seed = "notes-md"
+size = 128
+mtime_offset = -172800
+
+[[file]]
+path = "reports/draft.md"
+seed = "draft-md"
+size = 96
+mtime_offset = -2592000
+
+[[file]]
+path = "reports/archive/old-quarterly.txt"
+seed = "old-quarterly"
+size = 4096
+mtime_offset = -2592000
+
+[[file]]
+path = "reports/archive/summary.log"
+seed = "summary-log"
+size = 8192
+mtime_offset = -43200
+
+[[file]]
+path = "photos/holiday.jpg"
+seed = "holiday-jpg"
+size = 2048
+mtime_offset = -604800
+
+[[file]]
+path = "photos/holiday.png"
+seed = "holiday-png"
+size = 512
+mtime_offset = -60
