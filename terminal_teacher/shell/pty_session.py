@@ -67,6 +67,15 @@ _POLL_TIMEOUT = 0.05
 _DRAIN_CHUNK_SIZE = 65536
 _HANDSHAKE_POLL_INTERVAL = 0.02
 
+#: Bound on how long teardown waits for a killed child to actually be
+#: reaped. A child stuck mid-write to a full, undrained pty can otherwise
+#: leave `waitpid` blocked indefinitely - see `PtySession._kill_and_wait`.
+#: Keeping this finite is what lets `close()` stay "safe to call from a
+#: `finally` block regardless of what happened during use" even when the
+#: drain itself is what is broken.
+DEFAULT_TERMINATE_TIMEOUT = 5.0
+_TERMINATE_POLL_INTERVAL = 0.05
+
 
 @dataclass(frozen=True)
 class SessionStart:
@@ -109,14 +118,23 @@ class PtySession:
         real_zshrc: Path | None = None,
         handshake_timeout: float = DEFAULT_HANDSHAKE_TIMEOUT,
         fallback_timeout: float = DEFAULT_FALLBACK_TIMEOUT,
+        terminate_timeout: float = DEFAULT_TERMINATE_TIMEOUT,
         stdout_fd: int | None = None,
+        _disable_drain_for_tests: bool = False,
     ) -> None:
+        # `_disable_drain_for_tests` is a private seam, not a public
+        # option: it exists only so a test can prove teardown still
+        # completes in bounded time when the continuous drain itself is
+        # the thing that is broken, without needing to reach into the
+        # thread machinery directly.
         self._cwd = cwd
         self._shell = shell
         self._real_zshrc = real_zshrc if real_zshrc is not None else Path.home() / ".zshrc"
         self._handshake_timeout = handshake_timeout
         self._fallback_timeout = fallback_timeout
+        self._terminate_timeout = terminate_timeout
         self._stdout_fd = stdout_fd if stdout_fd is not None else 1
+        self._disable_drain_for_tests = _disable_drain_for_tests
 
         self._rows = MIN_ROWS
         self._cols = MIN_COLS
@@ -290,6 +308,8 @@ class PtySession:
         return [record for record in self._channel.poll() if isinstance(record, CommandReport)]
 
     def _start_drain(self, master_fd: int) -> None:
+        if self._disable_drain_for_tests:
+            return
         self._drain_stop.clear()
         thread = threading.Thread(target=self._drain_loop, args=(master_fd,), daemon=True)
         self._drain_thread = thread
@@ -319,18 +339,38 @@ class PtySession:
             thread.join(timeout=2.0)
             self._drain_thread = None
 
+    def _kill_and_wait(self, pid: int) -> None:
+        """Signal `pid` dead and wait for it to be reaped, bounded by a deadline.
+
+        The drain thread, if any, is deliberately still running for the
+        whole of this wait, not stopped first: a child killed mid-write to
+        a full, undrained pty can sit uninterruptibly until that write
+        completes, and keeping the drain alive is what unsticks it. But
+        this must never wait unboundedly either - if the drain is itself
+        disabled or dead, nothing will ever unstick that write, and a
+        `close()` documented as safe to call regardless of state has to
+        stay safe in that case too. So this polls `waitpid(..., WNOHANG)`
+        against an explicit deadline rather than making one blocking call;
+        if the deadline passes with the child still unreaped, it gives up
+        and returns, leaving an unreaped child behind rather than a
+        `close()` that never does.
+        """
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+
+        deadline = time.monotonic() + self._terminate_timeout
+        while time.monotonic() < deadline:
+            try:
+                reaped_pid, _ = os.waitpid(pid, os.WNOHANG)
+            except ChildProcessError:
+                return
+            if reaped_pid == pid:
+                return
+            time.sleep(_TERMINATE_POLL_INTERVAL)
+
     def _terminate_current(self) -> None:
         if self._pid is not None:
-            with contextlib.suppress(ProcessLookupError):
-                os.kill(self._pid, signal.SIGKILL)
-            # The drain thread is deliberately still running here, not
-            # stopped first: a child killed mid-write to a full, undrained
-            # pty can sit uninterruptibly until that write completes, which
-            # means SIGKILL alone can leave `waitpid` hanging indefinitely.
-            # Keeping the drain alive until the child actually exits is what
-            # unsticks that write so termination completes promptly.
-            with contextlib.suppress(ChildProcessError):
-                os.waitpid(self._pid, 0)
+            self._kill_and_wait(self._pid)
             self._pid = None
         self._stop_drain()
         if self._channel is not None:

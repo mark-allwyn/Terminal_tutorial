@@ -440,3 +440,82 @@ def test_child_environment_is_never_written_to_any_generated_file(
     finally:
         session.close()
         os.close(devnull)
+
+
+def test_child_environment_is_never_written_when_fallback_zshrc_is_used(
+    tmp_path: Path, hanging_real_zshrc: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The happy-path leak test above only ever exercises
+    # `build_wrapper_zshrc`, since its real config sources cleanly on the
+    # first attempt. This one forces the fallback so `build_minimal_zshrc`
+    # - the other generated-zshrc shape, and the one the fallback path is
+    # exactly the case where things are already going wrong - gets the
+    # same scan.
+    secret = "tt-fake-secret-should-never-be-written-anywhere-fallback-7b1"
+    monkeypatch.setenv("TT_FAKE_API_KEY", secret)
+
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    session = PtySession(
+        cwd=tmp_path,
+        real_zshrc=hanging_real_zshrc,
+        handshake_timeout=1.5,
+        fallback_timeout=10.0,
+        stdout_fd=devnull,
+    )
+    try:
+        result = session.start(rows=24, cols=80)
+        assert result.used_fallback is True
+
+        for directory in session._temp_dirs:
+            for path in directory.rglob("*"):
+                if path.is_file():
+                    assert secret not in path.read_bytes().decode(errors="replace")
+    finally:
+        session.close()
+        os.close(devnull)
+
+
+def test_close_completes_within_a_bounded_timeout_even_if_the_drain_is_disabled(
+    tmp_path: Path, harmless_real_zshrc: Path
+) -> None:
+    # `_disable_drain_for_tests` is the private seam documented on
+    # `PtySession.__init__`: it exists solely to let this test reproduce a
+    # continuous-drain regression without needing a second, separate way to
+    # break the thread. With the drain off, the big loop below fills the
+    # pty's kernel buffer and the child blocks on write() almost
+    # immediately - exactly the "stuck child" case `close()` must still
+    # recover from in bounded time.
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    terminate_timeout = 2.0
+    session = PtySession(
+        cwd=tmp_path,
+        real_zshrc=harmless_real_zshrc,
+        stdout_fd=devnull,
+        terminate_timeout=terminate_timeout,
+        _disable_drain_for_tests=True,
+    )
+    try:
+        session.start(rows=24, cols=100)
+        session.send(
+            b"for i in $(seq 1 6000); do "
+            b'echo "filler line $i padded with extra text to fill the pty buffer faster"; '
+            b"done\n"
+        )
+        # Not a stand-in for synchronising on anything the assertion below
+        # checks: it only gives the loop a moment to actually start
+        # producing output before `close()` is timed, so the child is
+        # already stuck on write() by the time teardown begins. The
+        # assertion itself is a hard wall-clock bound measured with
+        # `time.monotonic()`, not a race against this pause's length.
+        time.sleep(0.5)
+
+        start = time.monotonic()
+        session.close()
+        elapsed = time.monotonic() - start
+    finally:
+        os.close(devnull)
+
+    # Generous margin over `terminate_timeout` itself: enough to absorb
+    # scheduling noise on a slow CI machine without masking a regression
+    # back to the unbounded wait this test exists to catch.
+    assert elapsed < terminate_timeout + 2.0
