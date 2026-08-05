@@ -149,24 +149,34 @@ def run_session(
     # TCSANOW, not the default TCSAFLUSH: entering raw mode must not discard
     # input the learner already typed ahead of the prompt.
     tty.setraw(stdin_fd, termios.TCSANOW)
+    plan = [(lesson, exercise) for lesson in kept for exercise in lesson.exercises]
+    shown_concepts: set[str] = set()
     try:
-        for lesson in kept:
-            emit(render_concept(lesson, width=cols) + "\n")
-            os.read(stdin_fd, 1)
-            for exercise in lesson.exercises:
-                record = _run_exercise(
-                    exercise=exercise,
-                    stdin_fd=stdin_fd,
-                    stdout_fd=stdout_fd,
-                    real_zshrc=real_zshrc,
-                    verifier=active_verifier,
-                    clock=clock,
-                    status_line=status_line,
-                    emit=emit,
-                    rows=rows,
-                    cols=cols,
-                )
-                store.record(record)
+        for index, (lesson, exercise) in enumerate(plan):
+            if lesson.id not in shown_concepts:
+                emit(render_concept(lesson, width=cols) + "\n")
+                os.read(stdin_fd, 1)
+                shown_concepts.add(lesson.id)
+            record = _run_exercise(
+                exercise=exercise,
+                stdin_fd=stdin_fd,
+                stdout_fd=stdout_fd,
+                real_zshrc=real_zshrc,
+                verifier=active_verifier,
+                clock=clock,
+                status_line=status_line,
+                emit=emit,
+                rows=rows,
+                cols=cols,
+            )
+            store.record(record)
+            # Hold the verdict on screen until the learner is ready, so the
+            # next exercise's shell does not immediately scroll it away. The
+            # last exercise needs no wait: its verdict stays as the session
+            # ends.
+            if index < len(plan) - 1:
+                emit("\nPress any key for the next exercise.\n")
+                os.read(stdin_fd, 1)
     finally:
         termios.tcsetattr(stdin_fd, termios.TCSADRAIN, old_termios)
         out.flush()
