@@ -538,31 +538,47 @@ def _wait_for_no_matching_process(pattern: str, *, timeout: float = _WAIT_TIMEOU
     raise AssertionError(f"a process matching {pattern!r} still exists after {timeout}s")
 
 
-def test_close_kills_a_backgrounded_job_not_just_the_shell(
+def test_close_kills_backgrounded_jobs_including_reparented_ones(
     tmp_path: Path, harmless_real_zshrc: Path
 ) -> None:
-    # zsh job control puts a backgrounded command in its own process
-    # group, separate from the shell's own: killing only the shell's
-    # group (verified as the pre-fix behaviour) leaves it running as an
-    # orphan after the session ends. A distinctive duration marks this
-    # process so the pgrep checks below cannot match an unrelated `sleep`
-    # already running on the machine.
-    marker = "sleep 314159"
+    # zsh job control puts every job in its own process group, separate
+    # from the shell's own, so killing only the shell's group (the
+    # original bug) leaves an ordinary backgrounded command running as an
+    # orphan. A job started inside a subshell that then exits -
+    # `(sleep N &)` - is the harder case: once the subshell is gone, the
+    # job is not even a descendant of the shell any more, only a member of
+    # the same session, which is exactly why teardown has to walk session
+    # membership rather than the parent tree. Distinctive, unlikely-
+    # elsewhere numbers (not the 400-series used in earlier probes) so
+    # pgrep cannot match a stale process left over from a previous run.
+    ordinary_marker = "sleep 271828"
+    reparented_marker = "sleep 271829"
     devnull = os.open(os.devnull, os.O_WRONLY)
     session = PtySession(cwd=tmp_path, real_zshrc=harmless_real_zshrc, stdout_fd=devnull)
     try:
         session.start(rows=24, cols=100)
-        session.send(f"{marker} &\n".encode())
-        _wait_for_reports(session, minimum=1, timeout=10.0)
+        session.send(f"{ordinary_marker} &\n".encode())
+        session.send(f"({reparented_marker} &) ; echo done\n".encode())
+        _wait_for_reports(session, minimum=2, timeout=10.0)
 
-        started = subprocess.run(["pgrep", "-f", marker], capture_output=True, text=True)
-        assert started.stdout.split(), "the backgrounded job never started"
+        for marker in (ordinary_marker, reparented_marker):
+            started = subprocess.run(["pgrep", "-f", marker], capture_output=True, text=True)
+            assert started.stdout.split(), f"{marker!r} never started"
 
         session.close()
 
-        _wait_for_no_matching_process(marker, timeout=10.0)
+        _wait_for_no_matching_process(ordinary_marker, timeout=10.0)
+        _wait_for_no_matching_process(reparented_marker, timeout=10.0)
     finally:
         os.close(devnull)
+        # Belt and braces, for both shapes: if either assertion above ever
+        # fails, this test must not itself be the reason a long-lived
+        # `sleep` is left running on the machine.
+        for marker in (ordinary_marker, reparented_marker):
+            leftover = subprocess.run(["pgrep", "-f", marker], capture_output=True, text=True)
+            for token in leftover.stdout.split():
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(int(token), signal.SIGKILL)
         # Belt and braces: if the assertion above ever fails, this test
         # must not itself be the reason a long-lived `sleep` is left
         # running on the machine.

@@ -112,22 +112,48 @@ def _get_winsize(fd: int) -> tuple[int, int]:
     return rows, cols
 
 
-def _descendant_pids(pid: int) -> list[int]:
-    """Every descendant pid of `pid`, found via repeated `pgrep -P`.
+def _session_process_groups(pid: int) -> set[int]:
+    """Every process group belonging to `pid`'s session.
 
-    macOS has no `/proc` to walk instead. Used so a backgrounded job -
-    itself the parent of nothing, but still a child of the shell - is
-    found regardless of which process group `setpgid` put it in.
+    `os.login_tty` makes the shell a session leader, so every process it
+    starts inherits its session id - including a backgrounded job that
+    later gets re-parented to `init`/`launchd` once whatever spawned it
+    (e.g. a subshell run as `(sleep 90 &)`) exits. Walking descendants via
+    `pgrep -P` misses exactly that case: once the intermediate parent is
+    gone, the job is no longer anyone's descendant, but it is still a
+    member of the same session, and session membership survives
+    re-parenting. That is also the semantically correct boundary: a
+    process that deliberately calls `setsid()` leaves the session and
+    should survive teardown, which mirrors how a real terminal hangup
+    behaves.
+
+    macOS has no `pgrep -s` for "processes in this session" and no
+    `/proc` to read session ids from directly, so this lists every pid on
+    the system with `ps` and calls `os.getsid` on each, keeping only the
+    ones that match. `os.getsid`/`os.getpgid` on another user's process,
+    or on one that has already exited since `ps` listed it, raise
+    `PermissionError`/`ProcessLookupError` respectively; either is just
+    skipped rather than aborting the whole sweep over one uninteresting
+    pid. If `pid` itself is already gone by the time this is called - the
+    escalation re-scan in `_kill_and_wait` calls this a second time, after
+    a `SIGTERM` that might already have finished the shell off - there is
+    no session id left to match against, so this returns empty rather
+    than raising out of a teardown path.
     """
-    to_visit = [pid]
-    descendants: list[int] = []
-    while to_visit:
-        current = to_visit.pop()
-        result = subprocess.run(["pgrep", "-P", str(current)], capture_output=True, text=True)
-        children = [int(token) for token in result.stdout.split()]
-        descendants.extend(children)
-        to_visit.extend(children)
-    return descendants
+    try:
+        sid = os.getsid(pid)
+    except ProcessLookupError:
+        return set()
+    listing = subprocess.run(["ps", "-A", "-o", "pid="], capture_output=True, text=True).stdout
+    pgids: set[int] = set()
+    for token in listing.split():
+        try:
+            candidate = int(token)
+            if os.getsid(candidate) == sid:
+                pgids.add(os.getpgid(candidate))
+        except ValueError, ProcessLookupError, PermissionError:
+            continue
+    return pgids
 
 
 class PtySession:
@@ -368,40 +394,18 @@ class PtySession:
             thread.join(timeout=2.0)
             self._drain_thread = None
 
-    def _reachable_process_groups(self, pid: int) -> set[int]:
-        """Every process group reachable from `pid`: its own, plus every job's.
-
-        zsh job control puts each job - foreground or backgrounded with
-        `&` - into its own process group via `setpgid`, separate from the
-        shell's own, precisely so a terminal signal can target one job
-        without hitting another. Signalling only `os.getpgid(pid)` -
-        the shell's own group - therefore leaves a command the learner
-        backgrounded, such as `sleep 400 &`, running as an orphan after
-        the session ends. Descendants are found with `pgrep -P`, walked
-        recursively: macOS has no `/proc` to read the process tree from
-        directly, and `pgrep -P` is the direct equivalent for "children of
-        this pid".
-        """
-        pgids: set[int] = set()
-        with contextlib.suppress(ProcessLookupError):
-            pgids.add(os.getpgid(pid))
-        for descendant in _descendant_pids(pid):
-            with contextlib.suppress(ProcessLookupError):
-                pgids.add(os.getpgid(descendant))
-        return pgids
-
     def _signal_groups(self, pgids: set[int], sig: int) -> None:
         for pgid in pgids:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(pgid, sig)
 
     def _kill_and_wait(self, pid: int) -> None:
-        """Signal every process group reachable from `pid` dead, then wait.
+        """Signal every process group in `pid`'s session dead, then wait.
 
-        Sends `SIGTERM` to every reachable process group first, waits a
-        short grace period, then escalates to `SIGKILL` against whatever
-        is still reachable - a process group that appeared during the
-        grace period (a job started right before teardown) is covered by
+        Sends `SIGTERM` to every process group in the session first, waits
+        a short grace period, then escalates to `SIGKILL` against whatever
+        is still there - a process group that appeared during the grace
+        period (a job started right before teardown) is covered by
         re-scanning rather than only signalling the original set.
 
         The drain thread, if any, is deliberately still running for the
@@ -417,10 +421,10 @@ class PtySession:
         returns, leaving an unreaped child behind rather than a `close()`
         that never does.
         """
-        pgids = self._reachable_process_groups(pid)
+        pgids = _session_process_groups(pid)
         self._signal_groups(pgids, signal.SIGTERM)
         time.sleep(_GRACEFUL_SIGNAL_GRACE_PERIOD)
-        self._signal_groups(pgids | self._reachable_process_groups(pid), signal.SIGKILL)
+        self._signal_groups(pgids | _session_process_groups(pid), signal.SIGKILL)
 
         deadline = time.monotonic() + self._terminate_timeout
         while time.monotonic() < deadline:
