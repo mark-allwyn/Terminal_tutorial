@@ -39,7 +39,7 @@ Use this vocabulary in every spec, task, commit, and review.
 | Reference solution | The lesson author's command. Run live to produce the expected result; expected output is never hand-written or cached. |
 | Replay | Re-running a command non-interactively in a pristine copy to capture its stdout and exit code for grading. |
 | Replay guard | Refuses to replay commands using `sudo`, referencing paths outside the sandbox root, or matching the deny list. |
-| Attempt | One graded command: text, exit code, replayed stdout, cwd, elapsed time. |
+| Attempt | One graded command handed to a verifier: its command text and the sandbox-relative cwd it ran in. The verifier does the replay itself, so replayed stdout, exit code, and elapsed time are captured during grading and recorded with the attempt, not supplied to the verifier. |
 | Verdict | Result of verification: pass flag, headline, optional detail. |
 | Verifier | Grades an Attempt against an Exercise. Output-match is the only one in this version. |
 | Normalization | Per-exercise output comparison rules. Defaults to exact; opt-in sorted-lines and ignore-trailing-whitespace. |
@@ -100,6 +100,8 @@ Wider standards live in `~/.claude/CLAUDE.md`.
 ## Decisions (ADRs)
 
 Newest first. Binding on /triage and /build.
+
+2026-08-05 - `mdfind` is taught in the concept only, never as a graded exercise - Spotlight does not index a freshly built sandbox under `$TMPDIR`, so every `mdfind` query returns empty there, which makes a correct answer and its `should_fail` indistinguishable and the exercise ungradable by outcome; graded exercises use only tools that read the sandbox directly, which is `find`, `fd`, and `rg`. The finding-things lesson originally shipped an `mdfind` exercise; it was replaced with an `rg -l` (files-with-matches) exercise when outcome grading landed, and `mdfind` was dropped from the lesson's `requires`.
 
 2026-08-04 - Package and CLI are named `terminal-teacher`; the GitHub repo is `Terminal_tutorial` and the directory is `Terminal_Teacher` - historical mismatch, deliberately not "fixed", do not rename anything to reconcile them.
 
