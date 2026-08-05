@@ -196,6 +196,7 @@ class PtySession:
         self._master_fd: int | None = None
         self._slave_fd: int | None = None
         self._pid: int | None = None
+        self._exit_status: int | None = None
         self._channel: HookChannel | None = None
         self._temp_dirs: list[Path] = []
 
@@ -362,6 +363,29 @@ class PtySession:
             raise SessionNotStartedError("poll_reports")
         return [record for record in self._channel.poll() if isinstance(record, CommandReport)]
 
+    def poll_exit(self) -> int | None:
+        """Return the child's exit status if it has exited, else None.
+
+        Non-blocking. The integrator polls this to notice a learner who ends
+        the shell themselves - `exit`, Ctrl-D - which is treated as
+        abandoning the exercise rather than failing it. The child is reaped
+        on first observation and the status cached, so a later `close` finds
+        it already gone, which `_kill_and_wait` tolerates.
+        """
+        if self._pid is None:
+            return None
+        if self._exit_status is not None:
+            return self._exit_status
+        try:
+            reaped_pid, status = os.waitpid(self._pid, os.WNOHANG)
+        except ChildProcessError:
+            self._exit_status = 0
+            return 0
+        if reaped_pid == self._pid:
+            self._exit_status = status
+            return status
+        return None
+
     def _start_drain(self, master_fd: int) -> None:
         if self._disable_drain_for_tests:
             return
@@ -440,6 +464,7 @@ class PtySession:
         if self._pid is not None:
             self._kill_and_wait(self._pid)
             self._pid = None
+        self._exit_status = None
         self._stop_drain()
         if self._channel is not None:
             self._channel.close()
