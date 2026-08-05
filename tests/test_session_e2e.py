@@ -21,7 +21,7 @@ import pytest
 
 from terminal_teacher.__main__ import main
 from terminal_teacher.curriculum.models import Curriculum, Exercise, Lesson, Recipe, RecipeFile
-from terminal_teacher.progress import ProgressStore
+from terminal_teacher.progress import AttemptRecord, ProgressStore
 from terminal_teacher.session import partition_lessons, relative_cwd, run_session
 from terminal_teacher.verify import OutputMatchVerifier
 
@@ -132,6 +132,36 @@ def test_full_session_under_a_pty_records_the_attempt(tmp_path: Path) -> None:
     if not hasattr(os, "login_tty"):  # pragma: no cover - platform guard
         pytest.skip("os.login_tty is required for the end-to-end PTY test")
 
+    rows = _drive_session(tmp_path, b" find . -type f\n")
+
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.exercise_id == "e2e.find"
+    assert row.outcome == "pass"
+    assert row.first_attempt is True
+    assert row.hint_count == 0
+    assert row.elapsed >= 0
+
+
+def test_ending_the_shell_is_recorded_as_abandonment(tmp_path: Path) -> None:
+    if not hasattr(os, "login_tty"):  # pragma: no cover - platform guard
+        pytest.skip("os.login_tty is required for the end-to-end PTY test")
+
+    # Advance past the concept, then leave the shell without solving.
+    rows = _drive_session(tmp_path, b" exit\n")
+
+    assert len(rows) == 1
+    assert rows[0].outcome == "abandoned"
+    assert rows[0].first_attempt is False
+
+
+def _drive_session(tmp_path: Path, keystrokes: bytes) -> list[AttemptRecord]:
+    """Run one full session under a PTY, feeding `keystrokes`, return the rows.
+
+    Forks a child running the session on a pty slave, drains the master so the
+    child never blocks, waits on process exit, and reads back the store the
+    child wrote. Synchronises on process exit, never on terminal output.
+    """
     real_zshrc = tmp_path / "zshrc"
     real_zshrc.write_text("")  # empty, so the run is hermetic
     db_path = tmp_path / "progress.db"
@@ -161,8 +191,7 @@ def test_full_session_under_a_pty_records_the_attempt(tmp_path: Path) -> None:
 
     os.close(slave_fd)
     try:
-        # A key to advance past the concept, then the solving command.
-        os.write(master_fd, b" find . -type f\n")
+        os.write(master_fd, keystrokes)
         status = _drain_until_exit(child, master_fd, timeout=30.0)
     finally:
         os.close(master_fd)
@@ -172,11 +201,4 @@ def test_full_session_under_a_pty_records_the_attempt(tmp_path: Path) -> None:
     store = ProgressStore.open(db_path)
     rows = store.all_attempts()
     store.close()
-
-    assert len(rows) == 1
-    row = rows[0]
-    assert row.exercise_id == "e2e.find"
-    assert row.outcome == "pass"
-    assert row.first_attempt is True
-    assert row.hint_count == 0
-    assert row.elapsed >= 0
+    return rows
