@@ -146,7 +146,9 @@ def run_session(
 
     status_line = StatusLine(stream=out)
     old_termios = termios.tcgetattr(stdin_fd)
-    tty.setraw(stdin_fd)
+    # TCSANOW, not the default TCSAFLUSH: entering raw mode must not discard
+    # input the learner already typed ahead of the prompt.
+    tty.setraw(stdin_fd, termios.TCSANOW)
     try:
         for lesson in kept:
             emit(render_concept(lesson, width=cols) + "\n")
