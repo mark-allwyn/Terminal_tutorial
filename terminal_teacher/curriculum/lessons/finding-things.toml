@@ -1,7 +1,7 @@
 id = "finding-things"
 module = "finding-things"
 title = "Finding files and text without opening Finder"
-requires = ["find", "fd", "rg", "mdfind"]
+requires = ["find", "fd", "rg"]
 concept = """
 Everything in this lesson answers one of two questions: which files match,
 or which lines match.
@@ -108,13 +108,14 @@ hints = [
 should_fail = ["rg TODO notes"]
 
 [[exercise]]
-id = "finding-things.mdfind-by-name"
+id = "finding-things.rg-files-with-matches"
 type = "output_match"
-task = "Use mdfind to find every PNG file inside photos/ by name, without walking the tree yourself."
-recipe = "mixed-files"
-solution = "mdfind -onlyin photos -name .png"
+task = "List only the files under notes/ that contain TODO, not the matching lines themselves."
+recipe = "project-notes"
+solution = "rg -l TODO notes"
+normalize = ["sort_lines"]
 hints = [
-  "-onlyin restricts the search to one directory instead of the whole index.",
-  "-name matches filenames the way Spotlight does; no extension flag is needed.",
+  "rg -l (--files-with-matches) prints each matching file once instead of every matching line.",
+  "You are changing what rg prints, not where it looks; the search is still recursive.",
 ]
-should_fail = ["mdfind -onlyin photos -name .jpg"]
+should_fail = ["rg TODO notes"]

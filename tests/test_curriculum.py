@@ -347,7 +347,7 @@ def test_shipped_finding_things_lesson_covers_every_required_tool() -> None:
     assert "find " in solutions
     assert "fd " in solutions
     assert "rg " in solutions
-    assert "mdfind " in solutions
     assert "-size" in solutions
     assert "-mtime" in solutions
     assert "-C " in solutions
+    assert "-l " in solutions
