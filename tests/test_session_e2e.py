@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from terminal_teacher.__main__ import main
 from terminal_teacher.curriculum.models import Lesson
 from terminal_teacher.session import partition_lessons, relative_cwd
 
@@ -55,3 +56,16 @@ def test_partition_excludes_lessons_missing_a_binary(
     kept, excluded = partition_lessons([_lesson("a", ("find", "fd"))])
     assert kept == []
     assert excluded == [("a", ["fd"])]
+
+
+def test_repair_flag_restores_the_terminal_and_returns_zero(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[bool] = []
+    monkeypatch.setattr(
+        "terminal_teacher.__main__.restore_terminal_escapes",
+        lambda *args, **kwargs: calls.append(True),
+    )
+    exit_code = main(["--repair"])
+    assert exit_code == 0
+    assert calls == [True]
