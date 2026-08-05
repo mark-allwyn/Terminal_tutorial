@@ -114,12 +114,17 @@ def test_wrapper_zshrc_sources_real_config_before_installing_hooks() -> None:
     assert source_index < hook_index
 
 
-def test_wrapper_zshrc_guards_the_source_call_so_a_failure_does_not_propagate() -> None:
+def test_wrapper_zshrc_guards_the_source_with_a_readability_check_not_its_exit_code() -> None:
     real_zshrc = Path("/tmp/example-home/.zshrc")
 
     zshrc = build_wrapper_zshrc(real_zshrc=real_zshrc, fifo_path=Path("/tmp/tt-fifo-example"))
 
-    assert "if ! source" in zshrc
+    # Guarded by readability so a missing file is skipped, but the source's
+    # own exit code is not treated as failure: a working .zshrc whose last
+    # command returns non-zero must not trigger a spurious warning.
+    assert "[[ -r" in zshrc
+    assert "source" in zshrc
+    assert "could not load your zshrc" not in zshrc
 
 
 def test_hook_channel_receives_a_record_written_by_another_process() -> None:
@@ -204,7 +209,7 @@ def hanging_real_zshrc(tmp_path: Path) -> Path:
     """A `real_zshrc` fixture that never finishes sourcing.
 
     Stands in for "the learner's config is broken badly enough to hang",
-    the one case the wrapper's own `if ! source ...` guard cannot help
+    the one case the wrapper's readability-guarded source cannot help
     with, since the source call never returns control at all. Used to
     exercise the fallback path deterministically, without ever touching
     the developer's actual `~/.zshrc`.

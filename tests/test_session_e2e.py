@@ -106,6 +106,62 @@ def _one_exercise_curriculum() -> Curriculum:
     return Curriculum(lessons=(lesson,), recipes={"e2e": recipe})
 
 
+def _two_exercise_curriculum() -> Curriculum:
+    recipe = Recipe(name="e2e", files=(RecipeFile(path="a.txt", content="a\n"),))
+    exercises = tuple(
+        Exercise(
+            id=f"e2e.find{n}",
+            type="output_match",
+            task=f"List the files (round {n}).",
+            recipe=recipe,
+            solution="find . -type f",
+            normalize=("sort_lines",),
+            hints=("use find",),
+            should_fail=(),
+        )
+        for n in (1, 2)
+    )
+    lesson = Lesson(
+        id="e2e",
+        module="e2e",
+        title="End to end",
+        requires=("find",),
+        concept="Use find to list files.",
+        exercises=exercises,
+    )
+    return Curriculum(lessons=(lesson,), recipes={"e2e": recipe})
+
+
+def _read_rows(db_path: Path) -> list[AttemptRecord]:
+    if not db_path.exists():
+        return []
+    try:
+        store = ProgressStore.open(db_path)
+    except Exception:
+        return []
+    try:
+        return store.all_attempts()
+    finally:
+        store.close()
+
+
+def _drain_until(master_fd: int, child: int, predicate: object, *, timeout: float) -> bool:
+    """Drain the master until `predicate()` is true or the child exits."""
+    assert callable(predicate)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        done, _ = os.waitpid(child, os.WNOHANG)
+        if done == child:
+            return bool(predicate())
+        ready, _, _ = select.select([master_fd], [], [], 0.05)
+        if ready:
+            with contextlib.suppress(OSError):
+                os.read(master_fd, 65536)
+    return bool(predicate())
+
+
 def _drain_until_exit(child: int, master_fd: int, *, timeout: float) -> int:
     """Drain the master and wait for the child to exit, never blocking it.
 
@@ -155,17 +211,11 @@ def test_ending_the_shell_is_recorded_as_abandonment(tmp_path: Path) -> None:
     assert rows[0].first_attempt is False
 
 
-def _drive_session(tmp_path: Path, keystrokes: bytes) -> list[AttemptRecord]:
-    """Run one full session under a PTY, feeding `keystrokes`, return the rows.
-
-    Forks a child running the session on a pty slave, drains the master so the
-    child never blocks, waits on process exit, and reads back the store the
-    child wrote. Synchronises on process exit, never on terminal output.
-    """
+def _spawn_session(tmp_path: Path, curriculum: Curriculum) -> tuple[int, int, Path]:
+    """Fork a child running the session on a fresh PTY; return (child, master, db)."""
     real_zshrc = tmp_path / "zshrc"
     real_zshrc.write_text("")  # empty, so the run is hermetic
     db_path = tmp_path / "progress.db"
-    curriculum = _one_exercise_curriculum()
 
     master_fd, slave_fd = os.openpty()
     fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
@@ -190,15 +240,44 @@ def _drive_session(tmp_path: Path, keystrokes: bytes) -> list[AttemptRecord]:
         os._exit(0)
 
     os.close(slave_fd)
+    return child, master_fd, db_path
+
+
+def _drive_session(tmp_path: Path, keystrokes: bytes) -> list[AttemptRecord]:
+    """Run one full session under a PTY, feeding `keystrokes`, return the rows."""
+    child, master_fd, db_path = _spawn_session(tmp_path, _one_exercise_curriculum())
     try:
         os.write(master_fd, keystrokes)
         status = _drain_until_exit(child, master_fd, timeout=30.0)
     finally:
         os.close(master_fd)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0
+    return _read_rows(db_path)
+
+
+def test_a_session_pauses_between_exercises_until_a_key_is_pressed(tmp_path: Path) -> None:
+    if not hasattr(os, "login_tty"):  # pragma: no cover - platform guard
+        pytest.skip("os.login_tty is required for the end-to-end PTY test")
+
+    child, master_fd, db_path = _spawn_session(tmp_path, _two_exercise_curriculum())
+    try:
+        # Advance the concept and solve the first exercise.
+        os.write(master_fd, b" find . -type f\n")
+        assert _drain_until(
+            master_fd, child, lambda: len(_read_rows(db_path)) >= 1, timeout=30.0
+        ), "first exercise was never recorded"
+
+        # The first verdict is up and the session is waiting; it must not have
+        # advanced to the second exercise on its own.
+        assert os.waitpid(child, os.WNOHANG)[0] == 0, "session did not pause after the verdict"
+
+        # A keypress releases it; then solve the second exercise.
+        os.write(master_fd, b" find . -type f\n")
+        status = _drain_until_exit(child, master_fd, timeout=30.0)
+    finally:
+        os.close(master_fd)
 
     assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0
-
-    store = ProgressStore.open(db_path)
-    rows = store.all_attempts()
-    store.close()
-    return rows
+    rows = _read_rows(db_path)
+    assert [r.exercise_id for r in rows] == ["e2e.find1", "e2e.find2"]
+    assert all(r.outcome == "pass" for r in rows)

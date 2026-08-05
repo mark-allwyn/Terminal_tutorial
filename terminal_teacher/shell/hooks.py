@@ -164,22 +164,24 @@ def build_minimal_zshrc(*, fifo_path: Path) -> str:
 
 
 def build_wrapper_zshrc(*, real_zshrc: Path, fifo_path: Path) -> str:
-    """Build a zshrc that sources `real_zshrc` guarded, then installs hooks.
+    """Build a zshrc that sources `real_zshrc`, then installs hooks.
 
-    The guard means a broken or hanging line the learner's own config
-    reaches after the point of failure never prevents hooks from
-    installing; only a hang before that point can. Hooks are installed
-    *after* the source call, never before: oh-my-zsh and Powerlevel10k
-    install their own `precmd` while `real_zshrc` is sourced, and installing
-    ours afterwards is what stops oh-my-zsh/p10k's from clobbering it.
+    The source is guarded only by a readability check, and its exit status
+    is deliberately ignored: `source` returns the exit code of the last
+    command in the file, and a great many working `.zshrc` files end on a
+    command that returns non-zero, so treating that as "your config failed
+    to load" produced a false warning on almost every real machine. Sourcing
+    a file whose lines error does not stop the outer shell either way, so the
+    hooks below still install regardless; only a config that hangs before
+    reaching them can prevent that, and no exit-code test could catch that
+    case anyway.
+
+    Hooks are installed *after* the source call, never before: oh-my-zsh and
+    Powerlevel10k install their own `precmd` while `real_zshrc` is sourced,
+    and installing ours afterwards is what stops theirs from clobbering it.
     """
     quoted = shlex.quote(str(real_zshrc))
-    guarded_source = (
-        f"if ! source {quoted} 2>/dev/null; then\n"
-        '  print -u2 -- "terminal-teacher: warning: could not load your zshrc; '
-        'continuing without it"\n'
-        "fi\n\n"
-    )
+    guarded_source = f"if [[ -r {quoted} ]]; then\n  source {quoted} 2>/dev/null\nfi\n\n"
     return guarded_source + _hook_functions(fifo_path)
 
 
