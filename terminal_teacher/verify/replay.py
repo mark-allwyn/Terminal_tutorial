@@ -66,6 +66,7 @@ def replay(command: str, base_sandbox: Path, *, cwd: str, timeout: float) -> Rep
         completed = subprocess.run(
             ["/bin/zsh", "-c", command],
             cwd=workdir,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=timeout,

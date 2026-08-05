@@ -157,18 +157,25 @@ def run_session(
                 emit(render_concept(lesson, width=cols) + "\n")
                 os.read(stdin_fd, 1)
                 shown_concepts.add(lesson.id)
-            record = _run_exercise(
-                exercise=exercise,
-                stdin_fd=stdin_fd,
-                stdout_fd=stdout_fd,
-                real_zshrc=real_zshrc,
-                verifier=active_verifier,
-                clock=clock,
-                status_line=status_line,
-                emit=emit,
-                rows=rows,
-                cols=cols,
-            )
+            try:
+                record = _run_exercise(
+                    exercise=exercise,
+                    stdin_fd=stdin_fd,
+                    stdout_fd=stdout_fd,
+                    real_zshrc=real_zshrc,
+                    verifier=active_verifier,
+                    clock=clock,
+                    status_line=status_line,
+                    emit=emit,
+                    rows=rows,
+                    cols=cols,
+                )
+            except Exception:
+                # One exercise failing to set up - a shell that never handed
+                # back a handshake, say - must not take the whole session
+                # down. Record it as unsolved and move on.
+                emit("\nThis exercise could not be set up, so it was skipped.\n")
+                record = AttemptRecord(exercise.id, "abandoned", False, 0.0, 0)
             store.record(record)
             # Hold the verdict on screen until the learner is ready, so the
             # next exercise's shell does not immediately scroll it away. The
@@ -205,35 +212,39 @@ def _run_exercise(
     cols: int,
 ) -> AttemptRecord:
     sandbox = build_sandbox(exercise.recipe)
+    progress = _ExerciseProgress()
+    started = clock()
     try:
         status_line.reserve(rows, cols)
-        status_line.paint(f"Task: {exercise.task}")
-        session = PtySession(cwd=sandbox, real_zshrc=real_zshrc, stdout_fd=stdout_fd)
-        session.start(rows=rows, cols=cols)
-        uninstall = session.install_sigwinch_forwarding(
-            source_fd=stdin_fd,
-            on_resize=lambda r, c: status_line.resize(r, c),
-        )
-        progress = _ExerciseProgress()
-        started = clock()
         try:
-            _drive_exercise(
-                exercise=exercise,
-                session=session,
-                stdin_fd=stdin_fd,
-                sandbox=sandbox,
-                verifier=verifier,
-                status_line=status_line,
-                emit=emit,
-                progress=progress,
-            )
+            status_line.paint(f"{exercise.task}    ·    hint · skip · finish")
+            session = PtySession(cwd=sandbox, real_zshrc=real_zshrc, stdout_fd=stdout_fd)
+            try:
+                session.start(rows=rows, cols=cols)
+                uninstall = session.install_sigwinch_forwarding(
+                    source_fd=stdin_fd,
+                    on_resize=lambda r, c: status_line.resize(r, c),
+                )
+                try:
+                    _drive_exercise(
+                        exercise=exercise,
+                        session=session,
+                        stdin_fd=stdin_fd,
+                        sandbox=sandbox,
+                        verifier=verifier,
+                        status_line=status_line,
+                        emit=emit,
+                        progress=progress,
+                    )
+                finally:
+                    uninstall()
+            finally:
+                session.close()
         finally:
-            uninstall()
-            session.close()
             status_line.release()
-        elapsed = clock() - started
     finally:
         teardown_sandbox(sandbox)
+    elapsed = clock() - started
 
     outcome = progress.outcome if progress.outcome is not None else SessionOutcome.ABANDONED
     first_attempt = (
@@ -299,6 +310,10 @@ def _drive_exercise(
             if progress.outcome is not None:
                 break
         if progress.outcome is None and session.poll_exit() is not None:
+            emit(
+                "\nThe practice shell closed. This exercise is left unsolved; "
+                "type finish next time to move on, or skip to give up on one.\n"
+            )
             progress.outcome = SessionOutcome.ABANDONED
 
 
