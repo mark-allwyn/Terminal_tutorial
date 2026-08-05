@@ -12,7 +12,8 @@ Source of truth for scope: `docs/specs/2026-08-04-terminal-teacher-finding-thing
 Python 3.14 (3.14.5 local). Standard library first: `tomllib` for content, `sqlite3` for progress, `pty`/`termios`/`signal` for the shell layer.
 `uv` 0.11.29 for packaging, dependency resolution, and task running. Not pip, not poetry, not pixi.
 `pytest` as the test runner.
-`pexpect` for PTY integration tests only.
+PTY tests use the standard library directly: `os`, `pty`, `fcntl`, `termios`, `subprocess`. Not `pexpect`.
+An earlier version of this section named `pexpect`, written before any test existed. It was never added to `pyproject.toml` and nothing uses it, because an expect-style library encourages waiting on terminal output, which the ADRs below forbid.
 `pyte` for interpreting a captured terminal byte stream in tests. This is what lets the reserved status line be asserted rather than eyeballed: feed pyte the app's own escapes then the forwarded child output, and check row 1.
 `rich` for terminal rendering. Deliberately not Textual (see Decisions).
 `ruff` for lint and format, `mypy --strict` for typing. Config lives in `pyproject.toml`.
@@ -82,7 +83,9 @@ A flaky test gets fixed or deleted. Never retried, never marked xfail to make CI
 
 Never log, print, or persist the child shell's environment. The learner's `.zshrc` exports live API keys.
 
-All terminal mutation goes through the single restoration context manager in `ui/terminal.py`. Nothing else emits escape sequences that change terminal state. Restoration is wired to normal exit, the exception path, `atexit`, `SIGTERM`, and `SIGHUP`.
+All terminal *restoration* goes through the single context manager in `ui/terminal.py`, wired to normal exit, the exception path, `atexit`, `SIGTERM`, and `SIGHUP`.
+Other modules may emit escape sequences that change terminal state - `ui/statusline.py` necessarily does, to set the scroll region - but every such change must be undone by that one restoration path, which is unconditional and idempotent rather than a record of what was set.
+An earlier version of this rule said nothing else may emit escape sequences at all, which is not achievable: something has to write the scroll region. The property that matters is single-owner *recovery*, not single-owner emission.
 
 Content validation raises named exceptions identifying the offending file and field, so a broken lesson fails at load with a usable message.
 
