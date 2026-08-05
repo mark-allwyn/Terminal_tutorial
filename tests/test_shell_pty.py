@@ -19,7 +19,9 @@ read. See `tests/test_terminal_restore.py` for the same note from pass 1.
 
 from __future__ import annotations
 
+import contextlib
 import os
+import signal
 import subprocess
 import time
 from pathlib import Path
@@ -519,3 +521,126 @@ def test_close_completes_within_a_bounded_timeout_even_if_the_drain_is_disabled(
     # scheduling noise on a slow CI machine without masking a regression
     # back to the unbounded wait this test exists to catch.
     assert elapsed < terminate_timeout + 2.0
+
+
+def _wait_for_no_matching_process(pattern: str, *, timeout: float = _WAIT_TIMEOUT) -> None:
+    """Poll `pgrep -f pattern` until it reports no matches, bounded by a deadline.
+
+    A real OS-level check, not terminal output and not a blind sleep: the
+    condition polled each iteration is the process table itself.
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        result = subprocess.run(["pgrep", "-f", pattern], capture_output=True, text=True)
+        if not result.stdout.strip():
+            return
+        time.sleep(0.02)
+    raise AssertionError(f"a process matching {pattern!r} still exists after {timeout}s")
+
+
+def test_close_kills_a_backgrounded_job_not_just_the_shell(
+    tmp_path: Path, harmless_real_zshrc: Path
+) -> None:
+    # zsh job control puts a backgrounded command in its own process
+    # group, separate from the shell's own: killing only the shell's
+    # group (verified as the pre-fix behaviour) leaves it running as an
+    # orphan after the session ends. A distinctive duration marks this
+    # process so the pgrep checks below cannot match an unrelated `sleep`
+    # already running on the machine.
+    marker = "sleep 314159"
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    session = PtySession(cwd=tmp_path, real_zshrc=harmless_real_zshrc, stdout_fd=devnull)
+    try:
+        session.start(rows=24, cols=100)
+        session.send(f"{marker} &\n".encode())
+        _wait_for_reports(session, minimum=1, timeout=10.0)
+
+        started = subprocess.run(["pgrep", "-f", marker], capture_output=True, text=True)
+        assert started.stdout.split(), "the backgrounded job never started"
+
+        session.close()
+
+        _wait_for_no_matching_process(marker, timeout=10.0)
+    finally:
+        os.close(devnull)
+        # Belt and braces: if the assertion above ever fails, this test
+        # must not itself be the reason a long-lived `sleep` is left
+        # running on the machine.
+        leftover = subprocess.run(["pgrep", "-f", marker], capture_output=True, text=True)
+        for token in leftover.stdout.split():
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(int(token), signal.SIGKILL)
+
+
+def _set_pty_winsize_for_test(fd: int, rows: int, cols: int) -> None:
+    import fcntl
+    import struct
+    import termios
+
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+
+
+def test_install_sigwinch_forwarding_forwards_a_real_sigwinch_to_the_child(
+    tmp_path: Path, harmless_real_zshrc: Path
+) -> None:
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    session = PtySession(cwd=tmp_path, real_zshrc=harmless_real_zshrc, stdout_fd=devnull)
+    # A stand-in for the real controlling terminal: a second pty this test
+    # owns, so its size can be set deterministically before delivering
+    # SIGWINCH, without depending on whatever real terminal (if any) is
+    # attached to the test process's own stdin.
+    source_master_fd, source_slave_fd = os.openpty()
+    uninstall = None
+    try:
+        session.start(rows=24, cols=80)
+
+        on_resize_calls: list[tuple[int, int]] = []
+        uninstall = session.install_sigwinch_forwarding(
+            source_fd=source_slave_fd,
+            on_resize=lambda rows, cols: on_resize_calls.append((rows, cols)),
+        )
+
+        _set_pty_winsize_for_test(source_slave_fd, 40, 130)
+        os.kill(os.getpid(), signal.SIGWINCH)
+
+        # Signal delivery is asynchronous: the interpreter only notices a
+        # pending signal between bytecode instructions. Poll for the
+        # callback's side effect against a deadline rather than assuming
+        # it has already run by the next line.
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and not on_resize_calls:
+            time.sleep(0.01)
+
+        # Reusing the session's own hook-write function as a one-off
+        # command is what lets "the child sees the new size" be checked
+        # over the FIFO side channel rather than by reading terminal
+        # output: it is the same mechanism `precmd`/`preexec` already use,
+        # just invoked directly instead of from those hooks.
+        session.send(b'_tt_write_record "REPORT|0|$PWD|SIZE_CHECK:$LINES:$COLUMNS"\n')
+        reports = _wait_for_reports(session, minimum=1, timeout=10.0)
+    finally:
+        if uninstall is not None:
+            uninstall()
+        session.close()
+        os.close(source_master_fd)
+        os.close(source_slave_fd)
+        os.close(devnull)
+
+    assert on_resize_calls == [(40, 130)]
+    assert session.size == (40, 130)
+    size_reports = [r for r in reports if r.command.startswith("SIZE_CHECK:")]
+    assert size_reports, f"no SIZE_CHECK report among {reports}"
+    assert size_reports[0].command == "SIZE_CHECK:40:130"
+
+
+def test_start_refuses_too_small_terminal_with_a_shell_specific_message(
+    tmp_path: Path,
+) -> None:
+    session = PtySession(cwd=tmp_path)
+
+    with pytest.raises(TerminalTooSmallError) as excinfo:
+        session.start(rows=MIN_ROWS - 1, cols=MIN_COLS)
+
+    message = str(excinfo.value)
+    assert "shell session" in message
+    assert "status line" not in message

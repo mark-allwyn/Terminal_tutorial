@@ -2,9 +2,32 @@
 
 from __future__ import annotations
 
+from terminal_teacher.ui.errors import TerminalTooSmallError
+
 
 class ShellError(Exception):
     """Base class for PTY session and hook-channel failures."""
+
+
+class ShellTerminalTooSmallError(TerminalTooSmallError):
+    """`TerminalTooSmallError`, worded for a shell-mode refusal.
+
+    A subclass, not a new base error: existing callers that catch
+    `TerminalTooSmallError` (the reserved-status-line refusal `ui/`
+    raises) still catch this too, since a terminal too small to host a
+    shell session is the same underlying condition `ui/errors.py` already
+    names, just encountered before any status line exists to reserve.
+    Only the message differs, so a caller reading it is not told about a
+    status line when the actual refusal is about starting or resizing a
+    shell session.
+    """
+
+    def __init__(self, rows: int, cols: int, min_rows: int, min_cols: int) -> None:
+        super().__init__(rows, cols, min_rows, min_cols)
+        self.args = (
+            f"terminal is {cols}x{rows}, smaller than the {min_cols}x{min_rows} "
+            "minimum required to start a shell session",
+        )
 
 
 class SessionNotStartedError(ShellError):

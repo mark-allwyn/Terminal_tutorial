@@ -30,6 +30,7 @@ import select
 import shutil
 import signal
 import struct
+import subprocess
 import termios
 import threading
 import time
@@ -37,7 +38,11 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from terminal_teacher.shell.errors import HooksNeverFiredError, SessionNotStartedError
+from terminal_teacher.shell.errors import (
+    HooksNeverFiredError,
+    SessionNotStartedError,
+    ShellTerminalTooSmallError,
+)
 from terminal_teacher.shell.hooks import (
     CommandReport,
     Handshake,
@@ -76,6 +81,12 @@ _HANDSHAKE_POLL_INTERVAL = 0.02
 DEFAULT_TERMINATE_TIMEOUT = 5.0
 _TERMINATE_POLL_INTERVAL = 0.05
 
+#: How long to wait after the graceful `SIGTERM` before escalating to
+#: `SIGKILL`. Short: zsh has nothing meaningful to clean up on exit, so
+#: this only needs to be long enough for a signal already in flight to
+#: land, not a real graceful-shutdown wait.
+_GRACEFUL_SIGNAL_GRACE_PERIOD = 0.2
+
 
 @dataclass(frozen=True)
 class SessionStart:
@@ -99,6 +110,24 @@ def _get_winsize(fd: int) -> tuple[int, int]:
     packed = fcntl.ioctl(fd, termios.TIOCGWINSZ, struct.pack("HHHH", 0, 0, 0, 0))
     rows, cols, _, _ = struct.unpack("HHHH", packed)
     return rows, cols
+
+
+def _descendant_pids(pid: int) -> list[int]:
+    """Every descendant pid of `pid`, found via repeated `pgrep -P`.
+
+    macOS has no `/proc` to walk instead. Used so a backgrounded job -
+    itself the parent of nothing, but still a child of the shell - is
+    found regardless of which process group `setpgid` put it in.
+    """
+    to_visit = [pid]
+    descendants: list[int] = []
+    while to_visit:
+        current = to_visit.pop()
+        result = subprocess.run(["pgrep", "-P", str(current)], capture_output=True, text=True)
+        children = [int(token) for token in result.stdout.split()]
+        descendants.extend(children)
+        to_visit.extend(children)
+    return descendants
 
 
 class PtySession:
@@ -162,7 +191,7 @@ class PtySession:
         returning a session that would silently grade nothing.
         """
         if rows < MIN_ROWS or cols < MIN_COLS:
-            raise TerminalTooSmallError(rows, cols, MIN_ROWS, MIN_COLS)
+            raise ShellTerminalTooSmallError(rows, cols, MIN_ROWS, MIN_COLS)
         self._rows, self._cols = rows, cols
 
         handshake = self._attempt(use_real_config=True, timeout=self._handshake_timeout)
@@ -237,7 +266,7 @@ class PtySession:
         send that signal itself.
         """
         if rows < MIN_ROWS or cols < MIN_COLS:
-            raise TerminalTooSmallError(rows, cols, MIN_ROWS, MIN_COLS)
+            raise ShellTerminalTooSmallError(rows, cols, MIN_ROWS, MIN_COLS)
         if self._master_fd is None:
             raise SessionNotStartedError("resize")
         _set_winsize(self._master_fd, rows, cols)
@@ -339,24 +368,59 @@ class PtySession:
             thread.join(timeout=2.0)
             self._drain_thread = None
 
+    def _reachable_process_groups(self, pid: int) -> set[int]:
+        """Every process group reachable from `pid`: its own, plus every job's.
+
+        zsh job control puts each job - foreground or backgrounded with
+        `&` - into its own process group via `setpgid`, separate from the
+        shell's own, precisely so a terminal signal can target one job
+        without hitting another. Signalling only `os.getpgid(pid)` -
+        the shell's own group - therefore leaves a command the learner
+        backgrounded, such as `sleep 400 &`, running as an orphan after
+        the session ends. Descendants are found with `pgrep -P`, walked
+        recursively: macOS has no `/proc` to read the process tree from
+        directly, and `pgrep -P` is the direct equivalent for "children of
+        this pid".
+        """
+        pgids: set[int] = set()
+        with contextlib.suppress(ProcessLookupError):
+            pgids.add(os.getpgid(pid))
+        for descendant in _descendant_pids(pid):
+            with contextlib.suppress(ProcessLookupError):
+                pgids.add(os.getpgid(descendant))
+        return pgids
+
+    def _signal_groups(self, pgids: set[int], sig: int) -> None:
+        for pgid in pgids:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(pgid, sig)
+
     def _kill_and_wait(self, pid: int) -> None:
-        """Signal `pid` dead and wait for it to be reaped, bounded by a deadline.
+        """Signal every process group reachable from `pid` dead, then wait.
+
+        Sends `SIGTERM` to every reachable process group first, waits a
+        short grace period, then escalates to `SIGKILL` against whatever
+        is still reachable - a process group that appeared during the
+        grace period (a job started right before teardown) is covered by
+        re-scanning rather than only signalling the original set.
 
         The drain thread, if any, is deliberately still running for the
-        whole of this wait, not stopped first: a child killed mid-write to
-        a full, undrained pty can sit uninterruptibly until that write
-        completes, and keeping the drain alive is what unsticks it. But
-        this must never wait unboundedly either - if the drain is itself
-        disabled or dead, nothing will ever unstick that write, and a
-        `close()` documented as safe to call regardless of state has to
-        stay safe in that case too. So this polls `waitpid(..., WNOHANG)`
-        against an explicit deadline rather than making one blocking call;
-        if the deadline passes with the child still unreaped, it gives up
-        and returns, leaving an unreaped child behind rather than a
-        `close()` that never does.
+        whole of this: a child killed mid-write to a full, undrained pty
+        can sit uninterruptibly until that write completes, and keeping
+        the drain alive is what unsticks it. But this must never wait
+        unboundedly either - if the drain is itself disabled or dead,
+        nothing will ever unstick that write, and a `close()` documented
+        as safe to call regardless of state has to stay safe in that case
+        too. So the final wait polls `waitpid(..., WNOHANG)` against an
+        explicit deadline rather than making one blocking call; if the
+        deadline passes with the child still unreaped, it gives up and
+        returns, leaving an unreaped child behind rather than a `close()`
+        that never does.
         """
-        with contextlib.suppress(ProcessLookupError):
-            os.kill(pid, signal.SIGKILL)
+        pgids = self._reachable_process_groups(pid)
+        self._signal_groups(pgids, signal.SIGTERM)
+        time.sleep(_GRACEFUL_SIGNAL_GRACE_PERIOD)
+        self._signal_groups(pgids | self._reachable_process_groups(pid), signal.SIGKILL)
 
         deadline = time.monotonic() + self._terminate_timeout
         while time.monotonic() < deadline:
