@@ -3,18 +3,21 @@ module = "finding-things"
 title = "Finding files and text without opening Finder"
 requires = ["find", "fd", "rg"]
 concept = """
-Everything in this lesson answers one of two questions: which files match,
-or which lines match.
-`find` and `fd` answer the first question by walking a directory tree and
-filtering entries by name, size, or modification time.
-`rg` answers the second by searching file contents directly, which is what a
-Finder search window cannot do without opening every file.
-`mdfind` answers a variant of the first question using Spotlight's index
-instead of walking the tree, which is fast for the whole disk but depends on
-what has been indexed.
-None of these tools is strictly better than the others; they trade off
-directory-only versus content search, and walking the tree versus trusting
-an index.
+Two questions cover everything here: **which files match**, or **which lines match**.
+
+- **`find` and `fd`** answer *which files* by walking a directory and filtering by
+name, size, or age. For example `find . -name '*.py'` lists every Python file below the
+current directory, and `fd -e py` does the same with less typing.
+- **`rg`** (ripgrep) answers *which lines* by searching inside files, which a Finder
+window cannot do without opening each one. For example `rg TODO` prints every line
+containing TODO, with the file and line number it came from.
+
+Each exercise drops you into a small throwaway directory. Type a command, press enter,
+and you are graded on the *result*, not the wording: `find`, `fd`, and a pipeline all
+pass if they produce the right answer.
+
+At any prompt, type `hint` for a nudge, `skip` to give up on the exercise, or `finish`
+when you are done with it.
 """
 
 [[exercise]]
@@ -25,8 +28,8 @@ recipe = "mixed-files"
 solution = "find reports -name '*.md'"
 normalize = ["sort_lines"]
 hints = [
-  "find takes a -name predicate for filename globs.",
-  "Quote the glob so the shell does not expand it before find sees it.",
+  "The shape is `find <dir> -name '<glob>'`, where the glob matches the file name; `*.md` means it ends in .md.",
+  "Quote the glob, as in `find reports -name '*.md'`. Unquoted, the shell expands `*.md` itself before find ever runs.",
 ]
 should_fail = ["find reports -name '*.txt'"]
 
@@ -38,8 +41,8 @@ recipe = "mixed-files"
 solution = "find reports -type f -size +1k"
 normalize = ["sort_lines"]
 hints = [
-  "-size takes a suffix: c for bytes, k for kilobytes, M for megabytes.",
-  "+1k means strictly greater than 1024 bytes, not 1 kilobyte or more.",
+  "Add `-size` with a unit: `c` bytes, `k` kilobytes, `M` megabytes; `-size +1k` means larger than 1 kilobyte.",
+  "The `+` means greater than, as in `find reports -type f -size +1k`; a bare `1k` is exactly 1k and `-1k` is smaller.",
 ]
 should_fail = ["find reports -type f -size -1k"]
 
@@ -51,8 +54,8 @@ recipe = "mixed-files"
 solution = "find reports -type f -mtime -1"
 normalize = ["sort_lines"]
 hints = [
-  "-mtime counts whole 24-hour periods; -1 means less than one day ago.",
-  "The sign matters: -1 is newer than a day, +1 is older than a day.",
+  "`-mtime` counts whole days, so `-mtime -1` is less than one day old: `find reports -type f -mtime -1`.",
+  "Watch the sign: `-1` is newer than a day, `+1` is older than a day.",
 ]
 should_fail = ["find reports -type f -mtime +1"]
 
@@ -64,8 +67,8 @@ recipe = "mixed-files"
 solution = "fd --extension png . photos"
 normalize = ["sort_lines"]
 hints = [
-  "fd's --extension flag (-e for short) filters by file extension directly.",
-  "fd searches recursively by default, unlike find it needs no -type flag for this.",
+  "fd filters by extension with `-e` (or `--extension`): `fd -e png . photos` searches the photos directory for .png files.",
+  "fd searches recursively by default, so unlike find you do not need `-type` just to list files.",
 ]
 should_fail = ["fd --extension jpg . photos"]
 
@@ -77,8 +80,8 @@ recipe = "mixed-files"
 solution = "fd --type f --changed-within 1d . reports"
 normalize = ["sort_lines"]
 hints = [
-  "fd's --changed-within accepts a duration like 1d or 2h.",
-  "--changed-before is the opposite direction; easy to reach for by mistake.",
+  "fd takes a duration with `--changed-within`, like `1d` or `2h`: `fd --changed-within 1d . reports`.",
+  "`--changed-before` is the opposite direction, easy to grab by mistake when you want recent files.",
 ]
 should_fail = ["fd --type f --changed-before 1d . reports"]
 
@@ -90,8 +93,8 @@ recipe = "project-notes"
 solution = "rg TODO notes"
 normalize = ["sort_lines"]
 hints = [
-  "rg searches recursively by default, the same as fd.",
-  "Matching is case-sensitive unless you pass -i.",
+  "The shape is `rg <pattern> <dir>`: `rg TODO notes` searches every file under notes for TODO.",
+  "rg searches recursively by default, and matching is case-sensitive unless you add `-i`.",
 ]
 should_fail = ["rg -v TODO notes"]
 
@@ -102,8 +105,8 @@ task = "Search notes/ for TODO, showing one line of context before and after eac
 recipe = "project-notes"
 solution = "rg -C 1 TODO notes"
 hints = [
-  "-C N shows N lines of context on both sides of a match.",
-  "-A and -B control after- and before-context independently if you want them asymmetric.",
+  "Add `-C N` to show N lines around each match: `rg -C 1 TODO notes` shows one line before and after.",
+  "`-A N` and `-B N` set after- and before-context separately if you want them different.",
 ]
 should_fail = ["rg TODO notes"]
 
@@ -115,7 +118,7 @@ recipe = "project-notes"
 solution = "rg -l TODO notes"
 normalize = ["sort_lines"]
 hints = [
-  "rg -l (--files-with-matches) prints each matching file once instead of every matching line.",
+  "Add `-l` to print each matching file once instead of every line: `rg -l TODO notes`.",
   "You are changing what rg prints, not where it looks; the search is still recursive.",
 ]
 should_fail = ["rg TODO notes"]
