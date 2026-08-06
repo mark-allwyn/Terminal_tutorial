@@ -28,6 +28,7 @@ import tty
 from collections.abc import Callable
 from pathlib import Path
 
+from terminal_teacher import diagnostics
 from terminal_teacher.curriculum.models import Curriculum, Exercise, Lesson
 from terminal_teacher.progress import AttemptRecord, ProgressStore
 from terminal_teacher.sandbox import build_sandbox, teardown_sandbox
@@ -122,6 +123,7 @@ def run_session(
     """
     active_verifier = verifier if verifier is not None else OutputMatchVerifier()
     rows, cols = _terminal_size(stdout_fd)
+    diagnostics.log(f"session start: size={rows}x{cols}")
 
     out = os.fdopen(os.dup(stdout_fd), "w", encoding="utf-8", newline="")
 
@@ -174,6 +176,7 @@ def run_session(
                 # One exercise failing to set up - a shell that never handed
                 # back a handshake, say - must not take the whole session
                 # down. Record it as unsolved and move on.
+                diagnostics.log_exception(f"exercise {exercise.id} failed")
                 emit("\nThis exercise could not be set up, so it was skipped.\n")
                 record = AttemptRecord(exercise.id, "abandoned", False, 0.0, 0)
             store.record(record)
@@ -185,6 +188,7 @@ def run_session(
                 emit("\nPress any key for the next exercise.\n")
                 os.read(stdin_fd, 1)
     finally:
+        diagnostics.log("session ended")
         termios.tcsetattr(stdin_fd, termios.TCSADRAIN, old_termios)
         out.flush()
         out.close()
@@ -211,19 +215,26 @@ def _run_exercise(
     rows: int,
     cols: int,
 ) -> AttemptRecord:
+    diagnostics.log(f"exercise start: {exercise.id}")
     sandbox = build_sandbox(exercise.recipe)
     progress = _ExerciseProgress()
     started = clock()
+
+    def on_resize(new_rows: int, new_cols: int) -> None:
+        diagnostics.log(f"resize: {new_rows}x{new_cols}")
+        status_line.resize(new_rows, new_cols)
+
     try:
         status_line.reserve(rows, cols)
         try:
             status_line.paint(f"{exercise.task}    ·    hint · skip · finish")
             session = PtySession(cwd=sandbox, real_zshrc=real_zshrc, stdout_fd=stdout_fd)
             try:
-                session.start(rows=rows, cols=cols)
+                start = session.start(rows=rows, cols=cols)
+                diagnostics.log(f"shell started: fallback={start.used_fallback}")
                 uninstall = session.install_sigwinch_forwarding(
                     source_fd=stdin_fd,
-                    on_resize=lambda r, c: status_line.resize(r, c),
+                    on_resize=on_resize,
                 )
                 try:
                     _drive_exercise(
@@ -291,12 +302,18 @@ def _drive_exercise(
     emit: Callable[[str], None],
     progress: _ExerciseProgress,
 ) -> None:
+    eof_logged = False
     while progress.outcome is None:
         ready, _, _ = select.select([stdin_fd], [], [], _POLL_TIMEOUT)
         if ready:
             data = os.read(stdin_fd, 4096)
             if data:
+                if diagnostics.enabled():
+                    diagnostics.log(f"input: {diagnostics.describe_input(data)}")
                 session.send(data)
+            elif not eof_logged:
+                diagnostics.log("stdin returned EOF (closed); input can no longer arrive")
+                eof_logged = True
         for report in session.poll_reports():
             _handle_report(
                 report=report,
@@ -309,12 +326,17 @@ def _drive_exercise(
             )
             if progress.outcome is not None:
                 break
-        if progress.outcome is None and session.poll_exit() is not None:
-            emit(
-                "\nThe practice shell closed. This exercise is left unsolved; "
-                "type finish next time to move on, or skip to give up on one.\n"
-            )
-            progress.outcome = SessionOutcome.ABANDONED
+        if progress.outcome is None:
+            exit_status = session.poll_exit()
+            if exit_status is not None:
+                diagnostics.log(
+                    f"shell exited during {exercise.id}: {diagnostics.describe_status(exit_status)}"
+                )
+                emit(
+                    "\nThe practice shell closed. This exercise is left unsolved; "
+                    "type finish next time to move on, or skip to give up on one.\n"
+                )
+                progress.outcome = SessionOutcome.ABANDONED
 
 
 def _handle_report(
