@@ -40,13 +40,32 @@ def _to_text(renderable: RenderableType, width: int) -> str:
 
 
 def render_concept(lesson: Lesson, *, width: int = DEFAULT_WIDTH) -> str:
-    """Render the concept page shown before a lesson's exercises."""
+    """Render the concept page shown before a lesson's exercises.
+
+    The lesson's own prose teaches the tools; around it the page frames how
+    the trainer works and what the in-shell controls are, so the very first
+    screen orients the learner without them having to discover it.
+    """
     group = Group(
-        Rule(Text(lesson.title, style="bold cyan"), style="cyan"),
+        Rule(Text(f" {lesson.title} ", style="bold cyan"), style="cyan"),
         Text(""),
         Markdown(lesson.concept.strip()),
         Text(""),
-        Text("Press any key to begin.", style="dim italic"),
+        Rule(style="dim"),
+        Text(""),
+        Text(
+            "You practise in your own shell, inside a throwaway folder - nothing real is "
+            "touched. You are graded on the result, not the wording, so any command that "
+            "gives the right answer passes.",
+            style="dim",
+        ),
+        Text(""),
+        Text("Controls", style="bold"),
+        Text.assemble(("  hint    ", "bold cyan"), ("a nudge when you are stuck", "dim")),
+        Text.assemble(("  skip    ", "bold cyan"), ("give up on this task", "dim")),
+        Text.assemble(("  finish  ", "bold cyan"), ("move on when you are done", "dim")),
+        Text(""),
+        Text("Press any key to begin.", style="bold green"),
     )
     return _to_text(group, width)
 
