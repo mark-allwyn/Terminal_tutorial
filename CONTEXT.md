@@ -103,7 +103,7 @@ Newest first. Binding on /triage and /build.
 
 2026-08-05 - `mdfind` is taught in the concept only, never as a graded exercise - Spotlight does not index a freshly built sandbox under `$TMPDIR`, so every `mdfind` query returns empty there, which makes a correct answer and its `should_fail` indistinguishable and the exercise ungradable by outcome; graded exercises use only tools that read the sandbox directly, which is `find`, `fd`, and `rg`. The finding-things lesson originally shipped an `mdfind` exercise; it was replaced with an `rg -l` (files-with-matches) exercise when outcome grading landed, and `mdfind` was dropped from the lesson's `requires`.
 
-2026-08-04 - Package and CLI are named `terminal-teacher`; the GitHub repo is `Terminal_tutorial` and the directory is `Terminal_Teacher` - historical mismatch, deliberately not "fixed", do not rename anything to reconcile them.
+2026-08-06 - The GitHub repo, the local working directory, the package, and the CLI are all named `terminal-teacher`; the Python import package stays `terminal_teacher`, since Python import names use underscores. This reconciles an earlier deliberate mismatch, where the repo was `Terminal_tutorial` and the directory `Terminal_Teacher`, renamed on request so the name is consistent everywhere.
 
 2026-08-04 - Success is measured from the learner's shell history, not from in-app completion - the app cannot be trusted to grade its own effect; baseline is ~25 commands/day with `rg`, `jq`, `mdfind`, `pbcopy`, `fzf` and `!$` at zero.
 
