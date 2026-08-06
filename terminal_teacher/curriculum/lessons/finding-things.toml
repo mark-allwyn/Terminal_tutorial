@@ -3,27 +3,21 @@ module = "finding-things"
 title = "Finding files and text without opening Finder"
 requires = ["find", "fd", "rg"]
 concept = """
-Two questions cover everything here: **which files match**, or **which lines match**.
+This lesson answers two questions: **which files match**, or **which lines match**.
 
-**Which files - `find` and `fd`.** `find` reads as "start from a directory, keep the
-entries that pass every test":
+**Which files?**  Use `find` or `fd`. You give a directory and one or more filters:
 
-    find <dir> <test> <test> ...
+- **by name** - `find reports -name '*.log'`, or shorter, `fd -e log . reports`
+- **plain files only** - add `-type f` (with fd, `-t f`)
+- **by size** - `find reports -size +10k` finds files bigger than 10 KB
+- **by age** - `find reports -mtime -7` is "changed in the last 7 days" (fd: `--changed-within 7d`)
 
-The tests you compose are: `-name '<glob>'` filters by file name, `-type f` keeps plain
-files only, `-size +<n>k` filters by size, and `-mtime <days>` by age. For example,
-`find src -name '*.log'` lists the log files under `src`. `fd` is the shorter cousin,
-`fd <pattern> <dir>`, with `-e <ext>` for an extension, `-t f` for files, and
-`--changed-within <duration>` for age; it recurses by default.
+**Which lines?**  Use `rg` (ripgrep) to search *inside* files: `rg <pattern> <dir>`.
 
-**Which lines - `rg`.** ripgrep searches *inside* files: `rg <pattern> <dir>`. For
-example, `rg error logs` prints every line containing error under `logs`, with the file
-and line it came from. Useful switches: `-l` lists just the matching file names, `-C <n>`
-adds n lines of context around each match, `-i` ignores case, and `-v` inverts the match.
-
-You are graded on the result, not the wording: `find`, `fd`, and a pipeline all pass if
-they produce the right answer. At any prompt, type `hint` for a nudge, `skip` to give up
-on the exercise, or `finish` when you are done with it.
+- `rg error logs` prints every line containing "error" under `logs`
+- `-l` lists the matching files instead of the lines
+- `-C 2` shows 2 lines of context around each match
+- `-i` ignores case, and `-v` keeps the lines that do *not* match
 """
 
 [[exercise]]
@@ -110,6 +104,7 @@ type = "output_match"
 task = "Search notes/ for TODO, showing one line of context before and after each match."
 recipe = "project-notes"
 solution = "rg -C 1 TODO notes"
+normalize = ["sort_lines"]
 hints = [
   "You already know how to find the TODO lines. Which flag adds surrounding lines of context to each match?",
   "`-C <n>` shows n lines on each side, so one line of context is `-C 1`. (`-A` and `-B` set after and before separately.)",
