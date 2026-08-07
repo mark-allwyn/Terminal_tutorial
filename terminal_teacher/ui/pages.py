@@ -60,10 +60,11 @@ def render_concept(lesson: Lesson, *, width: int = DEFAULT_WIDTH) -> str:
             style="dim",
         ),
         Text(""),
-        Text("Controls", style="bold"),
+        Text("Controls  (type these at the prompt)", style="bold"),
         Text.assemble(("  hint    ", "bold cyan"), ("a nudge when you are stuck", "dim")),
-        Text.assemble(("  skip    ", "bold cyan"), ("give up on this task", "dim")),
-        Text.assemble(("  finish  ", "bold cyan"), ("move on when you are done", "dim")),
+        Text.assemble(("  finish  ", "bold cyan"), ("reveal the answer and move on", "dim")),
+        Text.assemble(("  skip    ", "bold cyan"), ("give up on this task and move on", "dim")),
+        Text.assemble(("  quit    ", "bold cyan"), ("leave the tutorial", "dim")),
         Text(""),
         Text("Press any key to begin.", style="bold green"),
     )
@@ -93,17 +94,24 @@ def render_verdict(
     """
     style, headline, border = _VERDICT_STYLE.get(outcome, ("bold", outcome, "white"))
     lines: list[RenderableType] = [Text(headline, style=style), Text("")]
-    if learner_command.strip():
-        lines.append(Text.assemble(("You ran        ", "dim"), (learner_command, "cyan")))
-    lines.append(Text.assemble(("Idiomatic form ", "dim"), (idiomatic, "bold cyan")))
-    if learner_command.strip() and learner_command.strip() != idiomatic.strip():
-        lines.append(Text(""))
-        lines.append(
-            Text(
-                "Your command works. The idiomatic form above is the shorter, clearer one.",
-                style="italic",
+    if outcome == "pass":
+        if learner_command.strip():
+            lines.append(Text.assemble(("You ran         ", "dim"), (learner_command, "cyan")))
+        lines.append(Text.assemble(("Idiomatic form  ", "dim"), (idiomatic, "bold cyan")))
+        if learner_command.strip() and learner_command.strip() != idiomatic.strip():
+            lines.append(Text(""))
+            lines.append(
+                Text(
+                    "Your command works; the idiomatic form above is shorter and clearer.",
+                    style="italic",
+                )
             )
-        )
+    else:
+        # Not solved (skipped, finished, abandoned): show the answer plainly,
+        # and never claim the learner's command worked.
+        lines.append(Text.assemble(("The answer      ", "dim"), (idiomatic, "bold cyan")))
+        if learner_command.strip():
+            lines.append(Text.assemble(("You last tried  ", "dim"), (learner_command, "cyan")))
     panel = Panel(Group(*lines), title="Verdict", border_style=border, expand=True, padding=(1, 2))
     return _to_text(panel, width)
 

@@ -140,6 +140,7 @@ _tt_precmd() {{
 hint() {{ : }}
 skip() {{ : }}
 finish() {{ : }}
+quit() {{ : }}
 
 autoload -Uz add-zsh-hook
 add-zsh-hook preexec _tt_preexec

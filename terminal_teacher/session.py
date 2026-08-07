@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import enum
 import os
+import random
 import select
 import shutil
 import termios
@@ -51,7 +52,8 @@ from terminal_teacher.verify import Outcome as VerifyOutcome
 HINT = "hint"
 SKIP = "skip"
 FINISH = "finish"
-CONTROL_COMMANDS = frozenset({HINT, SKIP, FINISH})
+QUIT = "quit"
+CONTROL_COMMANDS = frozenset({HINT, SKIP, FINISH, QUIT})
 
 #: How often the input loop wakes to poll for hook reports and child exit
 #: while no keystroke is waiting.
@@ -104,6 +106,21 @@ def partition_lessons(
     return kept, excluded
 
 
+def _shuffled_plan(lessons: list[Lesson], rng: random.Random) -> list[tuple[Lesson, Exercise]]:
+    """Flatten lessons into (lesson, exercise) pairs, exercises shuffled.
+
+    Lessons keep their order so each concept is still shown once before its
+    own exercises; only the exercises within a lesson are shuffled, so the
+    order the learner meets them differs from session to session.
+    """
+    plan: list[tuple[Lesson, Exercise]] = []
+    for lesson in lessons:
+        exercises = list(lesson.exercises)
+        rng.shuffle(exercises)
+        plan.extend((lesson, exercise) for exercise in exercises)
+    return plan
+
+
 def run_session(
     *,
     curriculum: Curriculum,
@@ -113,15 +130,19 @@ def run_session(
     real_zshrc: Path,
     verifier: Verifier | None = None,
     clock: Callable[[], float] = time.monotonic,
+    rng: random.Random | None = None,
 ) -> None:
     """Drive a full session over the given terminal file descriptors.
 
     `real_zshrc` is threaded to the shell so a test can inject a hermetic
-    config; `verifier` and `clock` are injectable for the same reason. The
+    config; `verifier`, `clock`, and `rng` are injectable for the same reason.
+    Exercises within a lesson are shuffled with `rng`, so the order differs
+    each session; pass a seeded `random.Random` to make it repeatable. The
     caller is responsible for terminal restoration via `TerminalGuard`; raw
     mode is toggled here and undone in a `finally`.
     """
     active_verifier = verifier if verifier is not None else OutputMatchVerifier()
+    active_rng = rng if rng is not None else random.Random()
     rows, cols = _terminal_size(stdout_fd)
     diagnostics.log(f"session start: size={rows}x{cols}")
 
@@ -151,7 +172,7 @@ def run_session(
     # TCSANOW, not the default TCSAFLUSH: entering raw mode must not discard
     # input the learner already typed ahead of the prompt.
     tty.setraw(stdin_fd, termios.TCSANOW)
-    plan = [(lesson, exercise) for lesson in kept for exercise in lesson.exercises]
+    plan = _shuffled_plan(kept, active_rng)
     shown_concepts: set[str] = set()
     try:
         for index, (lesson, exercise) in enumerate(plan):
@@ -159,8 +180,9 @@ def run_session(
                 emit(render_concept(lesson, width=cols) + "\n")
                 os.read(stdin_fd, 1)
                 shown_concepts.add(lesson.id)
+            quit_requested = False
             try:
-                record = _run_exercise(
+                record, quit_requested = _run_exercise(
                     exercise=exercise,
                     stdin_fd=stdin_fd,
                     stdout_fd=stdout_fd,
@@ -180,6 +202,9 @@ def run_session(
                 emit("\nThis exercise could not be set up, so it was skipped.\n")
                 record = AttemptRecord(exercise.id, "abandoned", False, 0.0, 0)
             store.record(record)
+            if quit_requested:
+                emit("\nLeaving the tutorial. See you next time.\n")
+                break
             # Hold the verdict on screen until the learner is ready, so the
             # next exercise's shell does not immediately scroll it away. The
             # last exercise needs no wait: its verdict stays as the session
@@ -214,7 +239,7 @@ def _run_exercise(
     emit: Callable[[str], None],
     rows: int,
     cols: int,
-) -> AttemptRecord:
+) -> tuple[AttemptRecord, bool]:
     diagnostics.log(f"exercise start: {exercise.id}")
     sandbox = build_sandbox(exercise.recipe)
     progress = _ExerciseProgress()
@@ -227,7 +252,7 @@ def _run_exercise(
     try:
         status_line.reserve(rows, cols)
         try:
-            status_line.paint(f"{exercise.task}    ·    hint · skip · finish")
+            status_line.paint(f"{exercise.task}    ·    hint · finish · skip · quit")
             session = PtySession(cwd=sandbox, real_zshrc=real_zshrc, stdout_fd=stdout_fd)
             try:
                 start = session.start(rows=rows, cols=cols)
@@ -270,13 +295,14 @@ def _run_exercise(
         )
         + "\n"
     )
-    return AttemptRecord(
+    record = AttemptRecord(
         exercise_id=exercise.id,
         outcome=outcome.value,
         first_attempt=first_attempt,
         elapsed=elapsed,
         hint_count=progress.hint_count,
     )
+    return record, progress.quit_requested
 
 
 class _ExerciseProgress:
@@ -289,6 +315,7 @@ class _ExerciseProgress:
         self.solved = False
         self.last_command = ""
         self.outcome: SessionOutcome | None = None
+        self.quit_requested = False
 
 
 def _drive_exercise(
@@ -334,7 +361,7 @@ def _drive_exercise(
                 )
                 emit(
                     "\nThe practice shell closed. This exercise is left unsolved; "
-                    "type finish next time to move on, or skip to give up on one.\n"
+                    "next time type finish to move on, skip to give up, or quit to leave.\n"
                 )
                 progress.outcome = SessionOutcome.ABANDONED
 
@@ -363,6 +390,10 @@ def _handle_report(
     if command == FINISH:
         progress.outcome = SessionOutcome.PASS if progress.solved else SessionOutcome.ABANDONED
         return
+    if command == QUIT:
+        progress.quit_requested = True
+        progress.outcome = SessionOutcome.PASS if progress.solved else SessionOutcome.ABANDONED
+        return
 
     progress.last_command = report.command
     verdict = verifier.verify(
@@ -374,6 +405,6 @@ def _handle_report(
         progress.outcome = SessionOutcome.PASS
     elif verdict.outcome is VerifyOutcome.FAIL:
         progress.had_wrong = True
-        emit("Not matched yet - try again, or type hint, skip, or finish.\n")
+        emit("Not matched yet - try again, or type hint, finish, skip, or quit.\n")
     else:
         emit("That command could not be verified here; try another.\n")
