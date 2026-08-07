@@ -279,5 +279,24 @@ def test_a_session_pauses_between_exercises_until_a_key_is_pressed(tmp_path: Pat
 
     assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0
     rows = _read_rows(db_path)
-    assert [r.exercise_id for r in rows] == ["e2e.find1", "e2e.find2"]
+    # Exercise order is shuffled per session, so assert the set, not the order.
+    assert sorted(r.exercise_id for r in rows) == ["e2e.find1", "e2e.find2"]
     assert all(r.outcome == "pass" for r in rows)
+
+
+def test_typing_quit_leaves_the_tutorial_early(tmp_path: Path) -> None:
+    if not hasattr(os, "login_tty"):  # pragma: no cover - platform guard
+        pytest.skip("os.login_tty is required for the end-to-end PTY test")
+
+    # Two exercises available, but quit on the first ends the whole session.
+    child, master_fd, db_path = _spawn_session(tmp_path, _two_exercise_curriculum())
+    try:
+        os.write(master_fd, b" quit\n")
+        status = _drain_until_exit(child, master_fd, timeout=30.0)
+    finally:
+        os.close(master_fd)
+
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0
+    rows = _read_rows(db_path)
+    assert len(rows) == 1  # the second exercise never ran
+    assert rows[0].outcome == "abandoned"

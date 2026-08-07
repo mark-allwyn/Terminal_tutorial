@@ -14,7 +14,7 @@ from pathlib import Path
 
 from terminal_teacher.shell.hooks import build_minimal_zshrc, build_wrapper_zshrc
 
-_CONTROL_NAMES = ("hint", "skip", "finish")
+_CONTROL_NAMES = ("hint", "skip", "finish", "quit")
 
 
 def test_minimal_rc_defines_the_control_functions(tmp_path: Path) -> None:
